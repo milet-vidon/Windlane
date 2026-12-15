@@ -19,17 +19,17 @@ body:has(dialog[open]){overflow:hidden}
 #accCount{font-size:12px}
 .accrow{display:flex;align-items:center;flex-wrap:wrap;padding:16px 12px;border-bottom:1px solid var(--line-soft);gap:8px}
 .accrow:first-child{padding-top:12px}
-.accrow.current{background:#e8f8f1;border-radius:12px;border-bottom:none}
+.accrow.current{background:#fff2de;border-radius:12px;border-bottom:none}
 .accrow .dot{height:8px;width:8px;flex:none;border-radius:50%}
 .accname{min-width:170px;flex:1;overflow-wrap:anywhere}
 .accname b{font-size:15px}.accname .hint{font-size:12px;margin-top:3px}
-.accname small{color:#09644f;margin-left:8px}
+.accname small{color:#ac3705;margin-left:8px}
 .account-inputs{display:grid;grid-template-columns:1fr 1fr auto;gap:10px}
 #accPanel>.action-row{border-top:1px solid var(--line);padding-top:16px;margin-top:22px}
 #logout{color:var(--danger);margin-left:auto}
 #semOut .kv{padding-block:11px;border-bottom:1px solid var(--line-soft)}
-#semOut .kv:nth-child(2){border-bottom:0;background:#142442;color:white;border-radius:12px;padding:17px 16px;margin-block:12px}
-#semOut .kv:nth-child(2) b{font:750 26px var(--head);color:#54aa91}
+#semOut .kv:nth-child(2){border-bottom:0;background:#452821;color:white;border-radius:12px;padding:17px 16px;margin-block:12px}
+#semOut .kv:nth-child(2) b{font:750 26px var(--head);color:#ed740e}
 #semOut .kv:nth-child(2) span{color:white}
 @media(max-width:680px){.dialog-content,.dialog-head{padding:16px}.dialog-head h2{font-size:16px}.account-inputs{grid-template-columns:1fr}.accname{flex:1 0 calc(100% - 20px)}.accrow{padding-inline:5px;gap:5px}.accrow button.mini{flex:auto;padding:6px 7px;min-height:36px}.side-dialog{border-radius:0}#accPanel>.action-row{gap:6px}#accPanel>.action-row button{font-size:12px;padding-inline:10px}}
 #jumpDialog{width:min(520px,94vw)}

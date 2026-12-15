@@ -1,8 +1,8 @@
 /* The surrounding column scrolls. The settings card keeps its actions in view. */
 #runPanel {
   --pl-pad: 22px;
-  --pl-strong: #09644f;
-  --pl-subtle: #f5f7fa;
+  --pl-strong: #ac3705;
+  --pl-subtle: #fff8f0;
   --pl-control: 61%;
   min-width: 0;
   min-height: 100%;
@@ -35,8 +35,8 @@
   margin: 0 7px 0 3px;
   border-radius: 1px;
   transform: skewX(-18deg);
-  background: var(--accent);
-  box-shadow: 7px 0 0 #a3debb;
+  background: var(--orange);
+  box-shadow: 7px 0 0 #ffbd38;
 }
 #runPanel .pl-label, #runPanel legend, #runPanel #laneWrap {
   font-size: 14px;
@@ -89,7 +89,7 @@
   justify-content: center;
   gap: 8px;
   min-height: 42px;
-  color: #505c72;
+  color: #675047;
   background: #fff;
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -113,12 +113,12 @@
   font-size: 13px;
 }
 #runPanel .pl-routes .icon { width: 23px; height: 23px; }
-#runPanel .pl-options label:hover span { border-color: #88c7b3; }
+#runPanel .pl-options label:hover span { border-color: #ffb15a; }
 #runPanel .pl-options input:checked + span {
   background: var(--accent-soft);
   color: var(--pl-strong);
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 .4px var(--accent);
+  border-color: var(--orange);
+  box-shadow: inset 0 0 0 .4px var(--orange);
 }
 #runPanel .pl-options input:checked + span .icon { color: var(--accent); }
 #runPanel .pl-options input:focus-visible + span {
@@ -185,7 +185,7 @@
   background: var(--pl-subtle);
   min-height: 31px;
   border: 1px solid transparent;
-  color: #546077;
+  color: #6d5448;
   font-size: 12px;
   border-radius: 8px;
   font-weight: 600;
@@ -194,7 +194,7 @@
 #runPanel :is(.pl-presets,.pl-stepper) button:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--pl-strong);
-  border-color: #94cfba;
+  border-color: #ffb465;
 }
 #runPanel .pl-fields { display: grid; gap: 12px; padding: 17px 0; }
 #runPanel .pl-range, #runPanel .pl-time, #runPanel .pl-row select {
@@ -224,7 +224,7 @@
   padding: 3px;
   border: 0;
   border-radius: 20px;
-  background: #aeb6c5;
+  background: #ccb7a5;
   cursor: pointer;
 }
 #runPanel .pl-auto input::before {
@@ -337,8 +337,8 @@
 }
 #runPanel .actionbar button.busy .icon { display: none; }
 #runPanel .actionbar .icon { width: 18px; height: 18px; }
-#runPanel #planBtn { background: var(--accent); color: white; box-shadow: 0 5px 13px #05775c32; }
-#runPanel #runBtn { background: #fff; color: var(--ink); border: 1px solid #cdd3df; }
+#runPanel #planBtn { background: var(--sunrise); color: var(--active); box-shadow: 0 5px 13px #ee781734; }
+#runPanel #runBtn { background: #fff; color: var(--ink); border: 1px solid #e4cebc; }
 #runPanel #runBtn:hover:not(:disabled) { color: #b83221; background: #fff5f3; border-color: #ffad99; }
 #runPanel #planOut:empty { display: none; }
 #runPanel #planOut:not(:empty) {

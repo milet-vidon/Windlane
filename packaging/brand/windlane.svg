@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="pine" x1="0" y1="0" x2=".85" y2="1">
-      <stop stop-color="#145949"/><stop offset="1" stop-color="#082a2b"/>
+    <linearGradient id="sunrise" x1="0" y1="0" x2=".46" y2="1">
+      <stop stop-color="#ff8720"/><stop offset="1" stop-color="#ed3d14"/>
     </linearGradient>
   </defs>
-  <rect width="1024" height="1024" rx="224" fill="url(#pine)"/>
+  <rect width="1024" height="1024" rx="224" fill="url(#sunrise)"/>
   <g transform="translate(86 176) scale(8)">
-    <path fill="#f2fff6" d="M22 14L25 3H70C95 3 108 20 102 43C96 67 75 81 49 81H6L14 48L16 74H50C72 74 89 62 94 42C99 23 88 10 69 10H33L32 14Z"/>
-    <path fill="#d0fa85" d="M1 20H34L35 46L48 20H59L60 46L73 20H86L62 65H49L48 40L35 65H22L18 27H8Z"/>
+    <path fill="#ffe573" d="M22 14L25 3H70C95 3 108 20 102 43C96 67 75 81 49 81H6L14 48L16 74H50C72 74 89 62 94 42C99 23 88 10 69 10H33L32 14Z"/>
+    <path fill="#ffffff" d="M1 20H34L35 46L48 20H59L60 46L73 20H86L62 65H49L48 40L35 65H22L18 27H8Z"/>
   </g>
 </svg>

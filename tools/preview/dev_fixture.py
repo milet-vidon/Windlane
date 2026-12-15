@@ -100,7 +100,7 @@ def tile(z,x,y):
     size=256*scale
     if z<12: return b'<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg"><rect width="256" height="256" fill="#deebdf"/></svg>'
     art=Path(__file__).with_name('fixture_map.svgpart')
-    body=art.read_text() if art.is_file() else '<rect x="-1200" y="-1200" width="2400" height="2400" fill="#dcefd4"/>'
+    body=art.read_text() if art.is_file() else '<rect x="-1200" y="-1200" width="2400" height="2400" fill="#fff0d7"/>'
     return f'<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="{px:.7f} {py:.7f} {size} {size}">{body}</svg>'.encode()
 
 class Preview(BaseHTTPRequestHandler):

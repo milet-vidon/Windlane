@@ -141,7 +141,7 @@ async function selectRec(r, el) {
     }
     if (pts.length > 1) {
       const line = L.polyline(pts, { color: '#316ee5', weight: 5, opacity: .9 }).addTo(layer);
-      L.circleMarker(pts[0], { radius: 6, color: '#3fb950', fillOpacity: 1 }).addTo(layer);
+      L.circleMarker(pts[0], { radius: 6, color: '#ff9200', fillOpacity: 1 }).addTo(layer);
       L.circleMarker(pts[pts.length - 1], { radius: 6, color: '#f85149', fillOpacity: 1 }).addTo(layer);
       if (!historyOwnsMap()) fitRegion(line.getBounds(), 24);
       map.invalidateSize();

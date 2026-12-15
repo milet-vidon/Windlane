@@ -46,7 +46,7 @@ private final class ConsoleController: UIViewController, WKNavigationDelegate, W
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 12/255, green: 48/255, blue: 46/255, alpha: 1)
+        view.backgroundColor = UIColor(red: 229/255, green: 72/255, blue: 18/255, alpha: 1)
         status.axis = .vertical
         status.alignment = .center
         status.spacing = 18
@@ -59,8 +59,8 @@ private final class ConsoleController: UIViewController, WKNavigationDelegate, W
         spinner.color = .white
         var style = UIButton.Configuration.filled()
         style.title = "重新打开"
-        style.baseBackgroundColor = UIColor(red: 208/255, green: 250/255, blue: 133/255, alpha: 1)
-        style.baseForegroundColor = view.backgroundColor
+        style.baseBackgroundColor = UIColor(red: 255/255, green: 235/255, blue: 146/255, alpha: 1)
+        style.baseForegroundColor = UIColor(red: 67/255, green: 32/255, blue: 7/255, alpha: 1)
         style.buttonSize = .large
         retry.configuration = style
         retry.addTarget(self, action: #selector(start), for: .touchUpInside)

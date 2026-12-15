@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MIN_API = '26'
 TARGET_API = '35'
-VERSION_CODE = '10001'
+VERSION_CODE = '10002'
 ABIS = {
     'arm64-v8a': 'aarch64-linux-android',
     'x86_64': 'x86_64-linux-android',

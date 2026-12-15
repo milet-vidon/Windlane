@@ -2170,7 +2170,7 @@ async function selectRec(r, el) {
     }
     if (pts.length > 1) {
       const line = L.polyline(pts, { color: '#316ee5', weight: 5, opacity: .9 }).addTo(layer);
-      L.circleMarker(pts[0], { radius: 6, color: '#3fb950', fillOpacity: 1 }).addTo(layer);
+      L.circleMarker(pts[0], { radius: 6, color: '#ff9200', fillOpacity: 1 }).addTo(layer);
       L.circleMarker(pts[pts.length - 1], { radius: 6, color: '#f85149', fillOpacity: 1 }).addTo(layer);
       if (!historyOwnsMap()) fitRegion(line.getBounds(), 24);
       map.invalidateSize();
@@ -3148,7 +3148,7 @@ function drawHistoryPath() {
     color:'#fff',fillColor,radius,weight:2,fillOpacity:1,interactive:false
   }).addTo(lay);
   const close = metersBetween(path[0],path.at(-1)) < 3;
-  marker(path[0],'#008967',close ? 11 : 8);
+  marker(path[0],'#ff9200',close ? 11 : 8);
   marker(path.at(-1),'#eb4743',close ? 5 : 8);
   const center = currentHistoryCenter();
   if (center) {

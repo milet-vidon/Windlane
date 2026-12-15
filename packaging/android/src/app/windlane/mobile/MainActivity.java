@@ -32,8 +32,8 @@ import java.util.regex.Pattern;
 
 /** One app window, backed by a loopback server running in this process. */
 public final class MainActivity extends Activity {
-    private static final int PINE = 0xff0c302e;
-    private static final int LIME = 0xffd0fa85;
+    private static final int TANGERINE = 0xffe54812;
+    private static final int GOLD = 0xffffeb92;
     private static final Pattern SESSION = Pattern.compile(
             "(http://127[.]0[.]0[.]1:([1-9][0-9]{0,4})/)\n([a-fA-F0-9]{64})");
     private static native String nativeStart(String directory);
@@ -45,7 +45,7 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         container = new FrameLayout(this);
-        container.setBackgroundColor(PINE);
+        container.setBackgroundColor(TANGERINE);
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
             container.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -115,8 +115,8 @@ public final class MainActivity extends Activity {
         if (retry) {
             Button button = new Button(this);
             button.setText("重新打开");
-            button.setTextColor(PINE);
-            button.setBackgroundColor(LIME);
+            button.setTextColor(0xff432007);
+            button.setBackgroundColor(GOLD);
             button.setOnClickListener(view -> start());
             panel.addView(button);
         }
@@ -129,7 +129,7 @@ public final class MainActivity extends Activity {
         WebView web = new WebView(this);
         browser = web;
         web.setSaveEnabled(false);
-        web.setBackgroundColor(PINE);
+        web.setBackgroundColor(TANGERINE);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

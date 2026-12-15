@@ -144,7 +144,7 @@ function drawHistoryPath() {
     color:'#fff',fillColor,radius,weight:2,fillOpacity:1,interactive:false
   }).addTo(lay);
   const close = metersBetween(path[0],path.at(-1)) < 3;
-  marker(path[0],'#008967',close ? 11 : 8);
+  marker(path[0],'#ff9200',close ? 11 : 8);
   marker(path.at(-1),'#eb4743',close ? 5 : 8);
   const center = currentHistoryCenter();
   if (center) {

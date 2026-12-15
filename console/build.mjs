@@ -28,7 +28,7 @@ const mark = badge.match(/<g transform="[^"]+">([\s\S]*?)<\/g>/)[1];
 const notices = ['THIRD-PARTY.md','LICENSE','THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt','console/src/vendor/leaflet/LICENSE']
   .map(name => repoFile(name).split('\n').map(line => line.trimEnd()).join('\n')).join('\n\n').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const html = read('index.html').replace(/<!-- section:([a-z-]+) -->/g, (_, part) => read('sections/'+part+'.html')).replaceAll('{{version}}',version)
-  .replace('{{mark}}',mark.replaceAll('#d0fa85','currentColor').replaceAll('#f2fff6','var(--mark-tail, currentColor)'))
+  .replace('{{mark}}',mark.replaceAll('#ffffff','currentColor').replaceAll('#ffe573','var(--mark-tail, currentColor)'))
   .replace('{{favicon}}','data:image/svg+xml,'+encodeURIComponent(badge))
   .replace('{{notices}}',()=>notices);
 const ids = Array.from(html.matchAll(/\bid="([^"]+)"/g), match => match[1]);

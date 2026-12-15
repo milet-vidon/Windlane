@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="pine">#0C302E</color>
+    <color name="tangerine">#E54812</color>
     <style name="Windlane" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#117859</item>
-        <item name="android:windowBackground">@color/pine</item>
-        <item name="android:statusBarColor">@color/pine</item>
-        <item name="android:navigationBarColor">@color/pine</item>
+        <item name="android:colorAccent">#C3400E</item>
+        <item name="android:windowBackground">@color/tangerine</item>
+        <item name="android:statusBarColor">@color/tangerine</item>
+        <item name="android:navigationBarColor">@color/tangerine</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>

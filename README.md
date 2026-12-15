@@ -18,10 +18,10 @@
 在下载目录打开终端，运行下面的命令。若下载其他版本，请换成相应文件名。
 
 ```sh
-sudo dpkg -i ./windlane_1.0.1_amd64.deb
+sudo dpkg -i ./windlane_1.0.2_amd64.deb
 ```
 
-若系统提示缺少依赖，可在同一目录执行 `sudo apt install ./windlane_1.0.1_amd64.deb`。安装后从应用菜单启动即可。
+若系统提示缺少依赖，可在同一目录执行 `sudo apt install ./windlane_1.0.2_amd64.deb`。安装后从应用菜单启动即可。
 
 ## 打开与关闭
 
@@ -48,7 +48,7 @@ sudo dpkg -i ./windlane_1.0.1_amd64.deb
 ## 常见问题
 
 - **点开下载页显示 404**　请登录有权访问该仓库的 GitHub 账号。
-- **端口已占用**　先停止旧版程序。若其他程序占用端口，Windows 可在下载目录运行 `.\windlane-v1.0.1-windows-x86_64.exe web 127.0.0.1:9998`，Linux 安装版运行 `windlane web 127.0.0.1:9998`，再访问 [备用地址](http://127.0.0.1:9998/)。
+- **端口已占用**　先停止旧版程序。若其他程序占用端口，Windows 可在下载目录运行 `.\windlane-v1.0.2-windows-x86_64.exe web 127.0.0.1:9998`，Linux 安装版运行 `windlane web 127.0.0.1:9998`，再访问 [备用地址](http://127.0.0.1:9998/)。
 - **Linux 提示权限不足**　在便携版解压目录执行 `chmod +x start-web.sh windlane`，再执行 `./start-web.sh`。
 - **更新**　先停止旧版。安卓和 Linux 安装版可用新版安装包覆盖安装。Windows 直接打开新版文件。网页未更新时按 `Ctrl+Shift+R`。
 - **分享**　只分享发布页的安装包或程序，保留许可文件。请勿发送个人配置或用户目录下的 `.pace-forge` 文件夹。
