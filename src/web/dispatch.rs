@@ -64,9 +64,10 @@ pub(super) fn api(
         (Method::Get, "/api/device") => handle_device_get(request, state, query),
         (Method::Get, "/api/cheat") => handle_cheat(request, state, query),
         (Method::Get, "/api/blockers") => handle_blockers_get(request),
-        (Method::Get, "/api/health") => {
-            json_ok(request, json!({"ok": true, "version": crate::VERSION}))
-        }
+        (Method::Get, "/api/health") => json_ok(
+            request,
+            json!({"ok": true, "version": crate::VERSION, "product": "windlane"}),
+        ),
         // 出口探测失败时仅显示出口未知，不阻塞其他功能。
         (Method::Get, "/api/egress-ip") => json_ok(request, crate::api::egress::cached_json()),
         (Method::Get, "/api/netcheck") => handle_netcheck(request),

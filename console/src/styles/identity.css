@@ -6,7 +6,7 @@
 .field-title span{display:block;font:italic 950 clamp(60px,7.5vw,124px)/1 var(--head);letter-spacing:-.058em}
 .field-title small{font:600 12px/2 var(--head);letter-spacing:.28em;color:var(--lime)}
 .access{background:#fff;border-radius:27px;width:min(464px,47vw);padding:clamp(28px,4.2vw,50px);display:flex;flex-direction:column;justify-content:center;gap:clamp(28px,5vh,48px);box-shadow:0 24px 96px #001c2440}
-.access .wordmark svg{width:37px;color:var(--accent)}
+.access .wordmark svg{color:var(--accent)}
 .access .wordmark em{font-size:12px;letter-spacing:.025em}
 .access-body,.access-foot{min-width:0;width:100%}
 #picker,#login{flex-direction:column}

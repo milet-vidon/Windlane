@@ -32,8 +32,14 @@ pub fn serve_desktop() -> Result<(), Error> {
 }
 
 fn serve_console(addr: &str, desktop: bool) -> Result<(), Error> {
-    let server =
-        Server::http(addr).map_err(|e| ErrorKind::client(format!("监听 {addr} 失败: {e}")))?;
+    let server = match Server::http(addr) {
+        Ok(server) => server,
+        Err(_) if desktop && desktop_running() => {
+            open_browser();
+            return Ok(());
+        }
+        Err(e) => return Err(ErrorKind::client(format!("监听 {addr} 失败: {e}"))),
+    };
     let state: Shared = Arc::new(Mutex::new(State::restore()));
 
     println!("Web 控制台已启动: http://{addr}");
@@ -46,9 +52,14 @@ fn serve_console(addr: &str, desktop: bool) -> Result<(), Error> {
     }
     println!("按 Ctrl+C 停止");
     if desktop {
-        open_browser();
+        std::thread::spawn(open_browser);
     }
 
+    accept_requests(&server, &state);
+    Ok(())
+}
+
+fn accept_requests(server: &Server, state: &Shared) {
     for request in server.incoming_requests() {
         let Some(slot) = try_admit() else {
             eprintln!("请求超过 {MAX_INFLIGHT} 个在跑，直接回 503");
@@ -59,7 +70,7 @@ fn serve_console(addr: &str, desktop: bool) -> Result<(), Error> {
             );
             continue;
         };
-        let state = Arc::clone(&state);
+        let state = Arc::clone(state);
         std::thread::spawn(move || {
             let _slot = slot;
             // 单个请求里的 panic 只杀这一个线程，不带走整个进程和正在跑的批次。
@@ -72,7 +83,52 @@ fn serve_console(addr: &str, desktop: bool) -> Result<(), Error> {
             }
         });
     }
-    Ok(())
+}
+
+/// Start a loopback listener inside a native app process.
+///
+/// Returns the local URL and a per-process bootstrap secret separated by a newline.
+/// The native wrapper serializes calls and keeps the result for activity recreation.
+///
+/// # Errors
+/// Fails if the sandbox cannot be used or no local port can be opened.
+pub fn start_embedded(directory: &std::path::Path) -> std::io::Result<String> {
+    use std::net::{Ipv4Addr, TcpListener};
+    let data_dir = directory
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("invalid directory"))?;
+    if !directory.is_absolute() || !directory.is_dir() {
+        return Err(std::io::Error::other("application directory unavailable"));
+    }
+    // Keep the origin stable for WebView localStorage. Do not connect to another
+    // process if it already owns the preferred port.
+    let file = directory.join("web-port");
+    let previous = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|p| *p >= 1024)
+        .unwrap_or(0);
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, previous))
+        .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?;
+    let addr = socket.local_addr()?;
+    let server = Server::from_listener(socket, None).map_err(std::io::Error::other)?;
+    let secret = format!(
+        "{:032x}{:032x}",
+        rand::random::<u128>(),
+        rand::random::<u128>()
+    );
+    let mut cfg = crate::config::Config::default();
+    cfg.server.data_dir = data_dir.into();
+    cfg.server.token.clone_from(&secret);
+    crate::config::store(cfg);
+    let state: Shared = Arc::new(Mutex::new(State::restore()));
+    std::fs::write(file, addr.port().to_string())?;
+    std::thread::Builder::new()
+        .name("windlane-console".into())
+        .spawn(move || {
+            accept_requests(&server, &state);
+        })?;
+    Ok(format!("http://{addr}/\n{secret}"))
 }
 
 /// 同时在处理的请求上限。
@@ -101,39 +157,55 @@ fn try_admit() -> Option<InflightGuard> {
     }
 }
 
+// A second click may reopen our own local console. Do not navigate to an unrelated
+// application, or follow redirects from a different service occupying port 9999.
+fn desktop_running() -> bool {
+    use std::io::Read;
+    let Ok(response) = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(std::time::Duration::from_millis(1200))
+        .build()
+        .get(&format!("http://{DESKTOP_ADDR}/api/health"))
+        .call()
+    else {
+        return false;
+    };
+    response.status() == 200
+        && serde_json::from_reader::<_, serde_json::Value>(response.into_reader().take(2048))
+            .is_ok_and(|body| body["data"]["ok"] == true && body["data"]["product"] == "windlane")
+}
+
 fn open_browser() {
     // 仅打开固定的本机地址，不向系统启动器传递用户提供的参数。
-    std::thread::spawn(|| {
-        use std::process::{Command, Stdio};
-        let url = format!("http://{DESKTOP_ADDR}/");
-        #[cfg(windows)]
-        let mut opener = {
-            use std::os::windows::process::CommandExt;
-            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            let mut cmd = Command::new(std::path::PathBuf::from(root).join(r"System32\cmd.exe"));
-            cmd.raw_arg(format!(r#"/d /c start "" {url}"#));
-            cmd
-        };
-        #[cfg(not(windows))]
-        let mut opener = {
-            let mut cmd = Command::new(if cfg!(target_os = "macos") {
-                "open"
-            } else {
-                "xdg-open"
-            });
-            cmd.arg(&url);
-            cmd
-        };
-        if !opener
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            eprintln!("请在浏览器中手动打开 {url}");
-        }
-    });
+    use std::process::{Command, Stdio};
+    let url = format!("http://{DESKTOP_ADDR}/");
+    #[cfg(windows)]
+    let mut opener = {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut cmd = Command::new(std::path::PathBuf::from(root).join(r"System32\cmd.exe"));
+        cmd.raw_arg(format!(r#"/d /c start "" {url}"#));
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut opener = {
+        let mut cmd = Command::new(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        });
+        cmd.arg(&url);
+        cmd
+    };
+    if !opener
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+    {
+        eprintln!("请在浏览器中手动打开 {url}");
+    }
 }
 
 #[cfg(test)]

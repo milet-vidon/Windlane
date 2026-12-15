@@ -1,5 +1,5 @@
 [workspace]
-members = ["modules/settings", "modules/protocol"]
+members = ["modules/settings", "modules/protocol", "modules/mobile"]
 
 # Lint baseline for the whole workspace (#58). Anything not listed here keeps
 # the default setting. `missing_docs` is on (every public item says what it is
@@ -36,7 +36,7 @@ toml = "1.1.4"
 
 [package]
 name = "windlane"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 # 依赖链把 icu_* 钉在 1.88（idna → url → ureq），低于这个版本直接编译不过。
 rust-version = "1.88"
@@ -70,7 +70,7 @@ thiserror = "2"
 serde.workspace = true
 serde_json.workspace = true
 tiny_http = "0.12"
-ureq = { version = "2", default-features = false, features = ["json", "tls", "gzip", "native-certs"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls", "gzip"] }
 # 加密
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc", "block-padding"] }
@@ -88,6 +88,10 @@ webpki-roots = "1.0"
 # OBS 明细要 gzip+base64
 flate2 = "1"
 rand = "0.10"
+
+# Mobile builds use the bundled webpki roots, including on Android without a PEM directory.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["native-certs"] }
 
 [profile.release]
 opt-level = "z"

@@ -106,3 +106,9 @@
   .rail nav button{min-height:46px}
   .rail .jump{padding-top:8px}
 }
+.product svg{width:50px;height:40px;--mark-tail:#e9fff0}
+.access .wordmark svg{width:45px;height:36px;--mark-tail:var(--pine)}
+@media(max-width:850px){.product svg{width:40px;height:32px}}
+.credits{margin:10px 22px 18px;font-size:13px;color:var(--muted)}
+.credits summary{font-weight:600}
+.credits pre{font:12px/1.6 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto}

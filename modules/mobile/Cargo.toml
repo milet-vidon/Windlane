@@ -1,0 +1,13 @@
+[package]
+name = "windlane-mobile"
+version = "1.0.1"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT AND CC-BY-NC-4.0 AND BSD-2-Clause"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+windlane = { path = "../..", default-features = false }

@@ -49,3 +49,24 @@ done
 本机 Linux x86_64 GNU 构建可以使用 `python3 tools/package_release.py package --target x86_64-unknown-linux-gnu` 生成压缩包。在与目标平台相同的系统上把生成的归档路径传给 `python3 tools/verify_release.py` 做离线检查。该脚本会在临时目录运行解压出的程序，只对可信的本地构建使用。
 
 浏览器样例、界面与构建细节见 [本次改版记录](docs/windlane/changes.md)。
+
+### 平台入口与签名
+
+图标源文件为 `packaging/brand/windlane.svg`。修改后用 PyGObject 和 librsvg 运行 `python3 packaging/brand/render.py`，再运行 `node console/build.mjs`。Windows GNU 构建需要 MinGW 的 windres，可用 `WINDRES` 指定路径。将 release 目录中的 windlane.exe 复制为单文件下载项即可。
+
+Linux 桌面包使用静态构建。在仓库根目录执行下列命令。
+
+```sh
+binary="${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/windlane"
+python3 packaging/linux/build_deb.py --binary "$binary" --output-dir release
+python3 packaging/linux/verify_deb.py "release/windlane_$(python3 tools/package_release.py version)_amd64.deb" --binary "$binary"
+```
+
+Android 需要 JDK 17、SDK 35 或更新版本、NDK r28 或更新版本和两个 Rust Android 目标。在 Linux 上设置 `ANDROID_JAR`、`BUILD_TOOLS` 和 `ANDROID_NDK_HOME`，并将各目标的 CC 与 AR 指向 NDK 中对应的 API 26 clang 与 llvm-ar。发布密钥放在仓库外，通过 `WINDLANE_KEYSTORE` 和 `WINDLANE_STORE_PASS` 交给签名脚本，后续升级沿用相同证书。更新版本时同步递增 Android 的 VERSION_CODE 与 iOS 的 CFBundleVersion。
+
+```sh
+cargo build --locked --release -p windlane-mobile --target aarch64-linux-android --target x86_64-linux-android
+python3 packaging/android/build.py --target-dir "${CARGO_TARGET_DIR:-target}" --output-dir release
+```
+
+iPhone 设备包可用装有 Xcode 和 rustup 的 Mac 执行 `bash packaging/ios/build.sh`。产物只供编译验证，不包含 Apple 签名和描述文件。仓库的 iPhone 构建工作流只接受手动触发。

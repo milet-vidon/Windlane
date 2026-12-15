@@ -15,4 +15,4 @@ mod routes;
 mod state;
 
 use gateway::handle;
-pub use listener::{serve, serve_desktop};
+pub use listener::{serve, serve_desktop, start_embedded};

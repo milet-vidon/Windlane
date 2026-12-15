@@ -168,6 +168,12 @@ input:read-only:not([type=radio],[type=checkbox]){background:#f6f8fb}
   .rail nav button{min-height:46px}
   .rail .jump{padding-top:8px}
 }
+.product svg{width:50px;height:40px;--mark-tail:#e9fff0}
+.access .wordmark svg{width:45px;height:36px;--mark-tail:var(--pine)}
+@media(max-width:850px){.product svg{width:40px;height:32px}}
+.credits{margin:10px 22px 18px;font-size:13px;color:var(--muted)}
+.credits summary{font-weight:600}
+.credits pre{font:12px/1.6 var(--font-mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto}
 
 #entry{min-height:100vh;min-height:100dvh;padding:clamp(28px,6vh,90px) max(6%,calc((100vw - 1480px)/2));position:relative;display:flex;align-items:center;isolation:isolate;background:var(--pine)}
 .artwork{position:absolute;inset:0;overflow:hidden;z-index:-1}
@@ -177,7 +183,7 @@ input:read-only:not([type=radio],[type=checkbox]){background:#f6f8fb}
 .field-title span{display:block;font:italic 950 clamp(60px,7.5vw,124px)/1 var(--head);letter-spacing:-.058em}
 .field-title small{font:600 12px/2 var(--head);letter-spacing:.28em;color:var(--lime)}
 .access{background:#fff;border-radius:27px;width:min(464px,47vw);padding:clamp(28px,4.2vw,50px);display:flex;flex-direction:column;justify-content:center;gap:clamp(28px,5vh,48px);box-shadow:0 24px 96px #001c2440}
-.access .wordmark svg{width:37px;color:var(--accent)}
+.access .wordmark svg{color:var(--accent)}
 .access .wordmark em{font-size:12px;letter-spacing:.025em}
 .access-body,.access-foot{min-width:0;width:100%}
 #picker,#login{flex-direction:column}

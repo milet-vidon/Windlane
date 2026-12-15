@@ -28,6 +28,20 @@ pub(super) fn handle(request: Request, state: Shared) -> Result<(), Error> {
 fn page(request: Request, path: &str) -> Result<(), Error> {
     if request.method() == &Method::Get {
         if path == "/" {
+            // A native shell attaches the process secret to its first navigation.
+            // Never disclose the key to a page that did not already present it.
+            if let Some(token) = auth_token()
+                && token.len() == 64
+                && token.bytes().all(|b| b.is_ascii_hexdigit())
+                && check_auth(&request, Some(&token)).is_ok()
+            {
+                let page = INDEX_HTML.replacen(
+                    "<!-- native-session -->",
+                    &format!(r#"<meta name="windlane-bootstrap" content="{token}">"#),
+                    1,
+                );
+                return respond_static(request, page.as_bytes(), "text/html; charset=utf-8");
+            }
             return respond_static(request, INDEX_HTML.as_bytes(), "text/html; charset=utf-8");
         }
         if let Some((_, bytes, mime)) = STATIC_ASSETS.iter().find(|(route, ..)| *route == path) {

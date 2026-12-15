@@ -22,3 +22,13 @@ pace-forge-device-id*
 
 # 前端构建依赖与产物以外的中间物
 console/node_modules/
+
+# 私有签名资料和平台构建目录
+*.jks
+*.keystore
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.pass
+/packaging/**/build/

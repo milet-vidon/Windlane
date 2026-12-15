@@ -1,0 +1,36 @@
+// The build script supplies the Cargo package version. Windows stores four WORDs.
+#define WL_STRING_INNER(value) #value
+#define WL_STRING(value) WL_STRING_INNER(value)
+#define WL_NUMBERS WL_MAJOR,WL_MINOR,WL_PATCH,0
+
+LANGUAGE 0, 0
+1 ICON "packaging/brand/windlane.ico"
+
+1 VERSIONINFO
+ FILEVERSION WL_NUMBERS
+ PRODUCTVERSION WL_NUMBERS
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName", "Windlane Contributors"
+            VALUE "FileDescription", "逐风 Windlane"
+            VALUE "FileVersion", WL_STRING(WL_VERSION)
+            VALUE "InternalName", "windlane"
+            VALUE "LegalCopyright", "Copyright (c) 2026 IRmsk and Windlane contributors"
+            VALUE "OriginalFilename", "windlane.exe"
+            VALUE "ProductName", "Windlane"
+            VALUE "ProductVersion", WL_STRING(WL_VERSION)
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

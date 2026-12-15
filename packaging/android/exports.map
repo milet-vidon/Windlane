@@ -1,0 +1,4 @@
+{
+  global: Java_app_windlane_mobile_MainActivity_nativeStart;
+  local: *;
+};

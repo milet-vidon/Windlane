@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "windlane"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes",
  "base64",
@@ -1284,6 +1284,13 @@ dependencies = [
  "webpki-roots 1.0.11",
  "windlane-protocol",
  "windlane-settings",
+]
+
+[[package]]
+name = "windlane-mobile"
+version = "1.0.1"
+dependencies = [
+ "windlane",
 ]
 
 [[package]]

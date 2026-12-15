@@ -6,10 +6,13 @@ const $ = id => document.getElementById(id);
 const tok = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 /* 验证过的控制台口令保存在当前标签页，并通过 X-Pace-Token 请求头传递。 */
 const CONSOLE_TOKEN_KEY = 'pace_console_token';
-let consoleToken = '';
+const bootstrap = document.querySelector('meta[name="windlane-bootstrap"]');
+let consoleToken = bootstrap?.content || '';
+bootstrap?.remove();
 try {
   sessionStorage.removeItem('pf_token'); // 旧版曾直接保存网址中的口令
-  consoleToken = sessionStorage.getItem(CONSOLE_TOKEN_KEY) || '';
+  if (consoleToken) sessionStorage.setItem(CONSOLE_TOKEN_KEY, consoleToken);
+  else consoleToken = sessionStorage.getItem(CONSOLE_TOKEN_KEY) || '';
 } catch (_) {}
 function rememberConsoleToken(token) {
   consoleToken = token;

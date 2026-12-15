@@ -1,21 +1,34 @@
 # 逐风 Windlane 1.0 使用说明
 
-## 下载
+## 下载安装
 
-打开 [最新版本](https://github.com/milet-vidon/Windlane/releases/latest)，展开 **Assets**，按电脑系统下载并完整解压。无需安装 Rust、Node.js 或其他开发工具。
+登录有权访问仓库的 GitHub 账号，打开 [最新版本](https://github.com/milet-vidon/Windlane/releases/latest)，在 **Assets** 中按设备选一个文件。
 
-| 系统 | 下载文件 | 启动方式 |
+| 设备 | 下载文件 | 启动方式 |
 | --- | --- | --- |
-| Windows 10 / 11 64 位（Intel 或 AMD） | 文件名以 `windows-x86_64.zip` 结尾 | 双击 `start-web.cmd`，也可直接双击 `windlane.exe` |
-| Linux 64 位（Intel 或 AMD） | 文件名以 `linux-x86_64-musl.tar.gz` 结尾 | 在解压目录打开终端，执行 `./start-web.sh` |
+| Android 8.0 及以上，64 位 ARM 或 x86 | `…-android.apk` | 安装后点「逐风」，手机可独立运行 |
+| Windows 10 / 11，Intel 或 AMD 64 位 | `…-windows-x86_64.exe` | 双击运行，保留启动窗口 |
+| Ubuntu / Debian，Intel 或 AMD 64 位 | `windlane_…_amd64.deb` | 安装后在应用菜单搜索「逐风」或「Windlane」 |
+| 其他 Linux，Intel 或 AMD 64 位 | `…-linux-x86_64-musl.tar.gz` | 完整解压，在解压目录运行 `./start-web.sh` |
 
-`Source code` 是源码，`.sha256` 是校验文件。日常使用只需下载对应系统的一个压缩包。
+安卓安装时请确认下载来源。手机和电脑各自保存登录信息与本地收藏。旧版 Android 请先更新并启用系统 WebView。iPhone 的未签名试编译包需要另行签名，无法直接点开安装。
 
-## 启动与关闭
+### Ubuntu / Debian 安装
 
-1. 启动后会尝试打开默认浏览器。页面未自动打开时，在本机浏览器访问 [http://127.0.0.1:9999/](http://127.0.0.1:9999/)。
-2. 首次使用时，输入自己的账号信息，点击「登录并保存」。登录信息保存在本机。
-3. 使用期间保持启动窗口开启。结束时回到窗口按 `Ctrl+C` 停止服务。只关闭浏览器标签页，服务会继续运行。
+在下载目录打开终端，运行下面的命令。若下载其他版本，请换成相应文件名。
+
+```sh
+sudo dpkg -i ./windlane_1.0.1_amd64.deb
+```
+
+若系统提示缺少依赖，可在同一目录执行 `sudo apt install ./windlane_1.0.1_amd64.deb`。安装后从应用菜单启动即可。
+
+## 打开与关闭
+
+1. 电脑会自动打开默认浏览器。若未打开，请在本机访问 [http://127.0.0.1:9999/](http://127.0.0.1:9999/)。手机直接在应用内操作。
+2. 首次使用时，输入自己的账号信息，点击「登录并保存」。
+3. 电脑端关闭网页后服务会继续运行，重新点击程序即可打开网页。Windows 和 Linux 便携版在启动窗口按 `Ctrl+C` 停止。
+4. 通过 Linux 应用菜单启动时，右键图标选择「关闭逐风桌面版」。如果桌面环境不显示该菜单，可运行 `/usr/lib/windlane/desktop-launch stop`。
 
 ## 工作台
 
@@ -35,7 +48,7 @@
 ## 常见问题
 
 - **点开下载页显示 404**　请登录有权访问该仓库的 GitHub 账号。
-- **端口已占用**　先检查是否已打开逐风。若要另用端口，在解压目录执行 Windows 命令 `.\windlane.exe web 127.0.0.1:9998` 或 Linux 命令 `./windlane web 127.0.0.1:9998`，再手动访问 [备用地址](http://127.0.0.1:9998/)。
-- **Linux 提示权限不足**　在解压目录执行 `chmod +x start-web.sh windlane`，再执行 `./start-web.sh`。
-- **更新后页面没变化**　停止旧版程序，将新版完整解压到新目录，启动后按 `Ctrl+Shift+R` 刷新页面。
-- **分享给其他人**　只分享下载的压缩包，保留随附的许可文件。请勿分享个人配置或用户目录下的 `.pace-forge` 文件夹。
+- **端口已占用**　先停止旧版程序。若其他程序占用端口，Windows 可在下载目录运行 `.\windlane-v1.0.1-windows-x86_64.exe web 127.0.0.1:9998`，Linux 安装版运行 `windlane web 127.0.0.1:9998`，再访问 [备用地址](http://127.0.0.1:9998/)。
+- **Linux 提示权限不足**　在便携版解压目录执行 `chmod +x start-web.sh windlane`，再执行 `./start-web.sh`。
+- **更新**　先停止旧版。安卓和 Linux 安装版可用新版安装包覆盖安装。Windows 直接打开新版文件。网页未更新时按 `Ctrl+Shift+R`。
+- **分享**　只分享发布页的安装包或程序，保留许可文件。请勿发送个人配置或用户目录下的 `.pace-forge` 文件夹。

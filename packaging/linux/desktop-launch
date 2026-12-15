@@ -1,0 +1,105 @@
+#!/usr/bin/python3 -I
+"""Own only processes started from the Windlane desktop menu."""
+
+import errno
+import hashlib
+import os
+from pathlib import Path
+import signal
+import socket
+import struct
+import subprocess
+import sys
+
+# Linux abstract sockets leave no files or stale PID records. A relocated test
+# installation gets its own address, even if the user already has Windlane open.
+BINARY = Path(__file__).resolve().parents[2] / "bin/windlane"
+INSTANCE = hashlib.sha256(os.fsencode(BINARY)).hexdigest()[:16]
+ADDRESS = f"\0windlane.desktop.{os.getuid()}.{INSTANCE}"
+
+
+def same_user(peer):
+    creds = peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
+    return struct.unpack("iII", creds)[1] == os.getuid()
+
+
+def launch():
+    # The application itself decides whether to start or reopen the browser.
+    return subprocess.Popen(
+        [BINARY], cwd=Path.home(), close_fds=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def supervise(listener):
+    closing = False
+
+    def shutdown(*_):
+        nonlocal closing
+        closing = True
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    listener.listen(8)
+    listener.settimeout(0.5)
+    children = [launch()]
+    try:
+        while not closing:
+            children = [p for p in children if p.poll() is None]
+            if not children:
+                break
+            try:
+                peer, _ = listener.accept()
+            except socket.timeout:
+                continue
+            with peer:
+                if not same_user(peer):
+                    continue
+                peer.settimeout(1)
+                try:
+                    action = peer.recv(16)
+                except (socket.timeout, ConnectionError):
+                    continue
+                if action == b"start":
+                    children.append(launch())
+                elif action == b"stop":
+                    closing = True
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+        for child in children:
+            try:
+                child.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def main(action):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+        if action == "start":
+            try:
+                sock.bind(ADDRESS)
+            except OSError as exc:
+                if exc.errno != errno.EADDRINUSE:
+                    raise
+            else:
+                supervise(sock)
+                return
+        sock.settimeout(2)
+        try:
+            sock.connect(ADDRESS)
+        except ConnectionRefusedError:
+            if action == "stop":
+                return
+            raise
+        if not same_user(sock):
+            raise PermissionError("The Windlane desktop session belongs to another user")
+        sock.sendall(action.encode("ascii"))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in ("start", "stop"):
+        sys.exit("Expected desktop-launch start or desktop-launch stop")
+    main(sys.argv[1])
