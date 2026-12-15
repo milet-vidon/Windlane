@@ -59,6 +59,7 @@ function initBlockers() {
   $('blockStart').onclick = () => setBlockMode(!blockMode);
   $('blockUndo').onclick = () => {
     if (!localBlockers.length) return;
+    previewInputsChanged();
     localBlockers.pop();
     drawBlockers();
   };
@@ -94,6 +95,7 @@ function initBlockers() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ polys: localBlockers }),
       });
+      previewInputsChanged();
       $('blockInfo').textContent = `已保存 ${r.saved} 块禁区，之后的轨迹会绕开`;
       setBlockMode(false);
     } catch (e) {

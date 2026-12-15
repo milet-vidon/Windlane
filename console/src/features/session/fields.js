@@ -65,6 +65,7 @@ function fmtPaceMin(v) {
 function readDur(dist) {
   if (!$('rAutoDur').checked) return parseFloat($('rDur').value) || 0;
   const d = autoDur(dist);
+  if ($('rDur').value !== d.toFixed(2)) previewInputsChanged();
   $('rDur').value = d.toFixed(2);
   return d;
 }
@@ -74,7 +75,7 @@ function altBody() {
   const lo = parseFloat($('rAltMin').value);
   const hi = parseFloat($('rAltMax').value);
   if (lo > -500 && hi < 9000 && hi > lo + 1) return { altMin: lo, altMax: hi };
-  return { altMin: 35, altMax: 49 };
+  return { altMin: 38, altMax: 49 };
 }
 
 function syncDurHint() {
@@ -100,3 +101,45 @@ function syncDurHint() {
   }
 });
 syncDurHint();
+
+// 预览只在本页内有效。记录回填后的表单值，校验时不再抽取时长或拼接路线。
+const previewFields = [
+  'rMode','rRunMode','rDist','rDur','rAutoDur','rPaceMin','rPaceMax','rWhen','rAt','rDays','rAgo',
+  'rSteps','rWeight','rLane','rNoRoads','rAltMin','rAltMax','llCoord','llLat','llLng',
+  'endLat','endLng','fenceSel','histFollow','histLap','histArea'
+];
+let currentPreview = null;
+let submittingPreview = false;
+
+function previewSettings() {
+  return JSON.stringify([renderedAccount, routeRevision, ...previewFields.map(id => {
+    const field = $(id);
+    return [field.value, field.checked];
+  })]);
+}
+
+function discardPreview(message) {
+  const previous = currentPreview;
+  currentPreview = null;
+  $('runBtn').disabled = true;
+  $('runBtn').title = '请先生成可提交的在线轨迹';
+  if (!previous) return;
+  if (!previous.previewId) busy($('planBtn'), false);
+  if (message) setOut(message);
+}
+
+function previewInputsChanged() {
+  if (currentPreview) discardPreview('设置已更改，请重新生成轨迹。');
+}
+
+function isCurrentPreview(preview) {
+  if (currentPreview !== preview) return false;
+  if (preview.settings === previewSettings()) return true;
+  previewInputsChanged();
+  return false;
+}
+
+for (const id of previewFields) {
+  $(id).addEventListener('input', previewInputsChanged);
+  $(id).addEventListener('change', previewInputsChanged);
+}

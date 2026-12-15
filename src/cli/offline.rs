@@ -4,7 +4,6 @@
 pub(super) fn check(dist_km: f64, dur_min: f64) {
     use windlane::track::{
         KinParams, SimParams, StadiumSpec,
-        buckets::{make_jitter, speed_buckets},
         detect::{PointRule, inspect},
         simulate,
     };
@@ -59,12 +58,6 @@ pub(super) fn check(dist_km: f64, dur_min: f64) {
         .map(|q| (q.lat, q.lon, q.time_ms))
         .collect();
 
-    // 分桶
-    let sb = speed_buckets(&pts3, start_ms, total_sec);
-    // 这里原来还造了一份 step_buckets(..., 180, &jit) 赋给 stb 却从没用过
-    // （clippy 一直报 unused variable）——分桶由 simulate() 产出。
-    let _ = make_jitter(sb.len().max(1), 1.0, start_ms.cast_unsigned());
-
     // 合成
     #[expect(
         clippy::cast_precision_loss,
@@ -86,13 +79,12 @@ pub(super) fn check(dist_km: f64, dur_min: f64) {
     };
 
     println!("  实际里程    {real_len:.1} m");
-    println!("  总步数      {}", sim.total_steps);
-    println!("  平均步频    {:.1} 步/分", sim.avg_cadence);
+    print_motion_summary(&sim);
 
     // 反检测体检
     let rep = inspect(
         &pts3.iter().map(|(a, b, _)| (*a, *b)).collect::<Vec<_>>(),
-        &sb,
+        &sim.speed_buckets,
         PointRule::default(),
         start_ms + windlane::track::startup_sec(total_sec) * 1000,
     );
@@ -111,8 +103,24 @@ pub(super) fn check(dist_km: f64, dur_min: f64) {
     );
 
     // 分桶统计
-    let caps: Vec<f64> = sb.iter().map(|b| b.distance).collect();
+    let caps: Vec<f64> = sim.speed_buckets.iter().map(|b| b.distance).collect();
     print_bucket_summary(&caps);
+}
+
+pub(super) fn print_motion_summary(sim: &windlane::track::SimResult) {
+    println!("  总步数      {}", sim.total_steps);
+    println!("  平均步频    {:.1} 步/分", sim.avg_cadence);
+    if let Some(total) = sim.motion.last() {
+        println!("  模拟里程    {:.2} m", total.distance_m);
+        println!(
+            "  平均步长    {:.1} 厘米/步",
+            total.distance_m * 100.0 / total.steps
+        );
+        println!(
+            "  平均速度    {:.2} m/s",
+            total.distance_m / total.elapsed_s
+        );
+    }
 }
 
 fn print_bucket_summary(caps: &[f64]) {

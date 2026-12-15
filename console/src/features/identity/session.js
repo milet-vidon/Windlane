@@ -26,6 +26,8 @@ function setMsg(t, cls) { const m = $('msg'); m.textContent = t; m.className = '
 
 /* ---------- 进入主界面 ---------- */
 function enter(me) {
+  // 账号切换时清除上一次预览中的个人参考值，并使仍在等待的预览失效。
+  if (recordsGeneration) resetRouteLayers();
   $('login').style.display = 'none';
   $('entry').hidden = true;
   $('app').style.display = 'block';
@@ -61,6 +63,7 @@ async function loadEgress() {
 $('logout').onclick = async () => {
   // 退出登录 = 让服务端 token 失效 + 清本地登录态。
   // 账号和存盘密码都留着，下次打开页面点「重登」即可，不用重新输密码。
+  discardPreview();
   const btn = $('logout');
   btn.disabled = true;
   btn.textContent = '退出中…';

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 /// 算补跑时刻。查询参数：`mode`=at|ago|rand，`hhmm`、`days`、`minutes`、`dur`。
 ///
-/// 只算不跑，前端拿到结果给用户确认；确认后再带着 `startAtMs` 调 `/api/run`。
+/// 只算不跑，前端拿到结果给用户确认；确认后带着 `startAtMs` 调 `/api/plan` 生成预览。
 pub(crate) fn handle_starttimes(request: tiny_http::Request) -> Result<(), Error> {
     use crate::api::start_time as st;
 

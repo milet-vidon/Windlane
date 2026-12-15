@@ -75,6 +75,10 @@
 //! 第 ⑦ 步是安全闸：**宁可本地失败，也不要把注定被驳回的报文发出去**。
 //! 驳回会记错误次数，异常多了触发风控。
 
+mod preview;
+use preview::{PlanningMaps, PlanningMode};
+pub(crate) use preview::{local_preview_track, submit_preview};
+
 use serde_json::{Value, json};
 
 use super::client::Client;
@@ -642,6 +646,7 @@ fn stadium_cp_fits(pts: &[(f64, f64)], cps: &[Checkpoint], log: &mut Log) -> boo
 
 /// 尝试沿 OSM 真实道路规划。任何一步失败都返回 None（静默降级）。
 fn try_route_on_roads(
+    maps: &PlanningMaps,
     fence: &[(f64, f64)],
     must: &[(f64, f64)],
     want_m: f64,
@@ -649,30 +654,37 @@ fn try_route_on_roads(
     log: &mut dyn FnMut(&str),
 ) -> Option<crate::track::fence_route::FenceRoute> {
     use crate::track::roadnet;
-    let bbox = roadnet::bbox_of(fence, 80.0);
-    log("[roads] 拉 OSM 路网…（单端点 10 秒超时）");
-    let t0 = std::time::Instant::now();
-    let net = match roadnet::fetch(bbox) {
-        Ok(n) => n,
-        Err(e) => {
-            log(&format!("[roads] 拉路网失败（{e}），改用几何规划"));
-            return None;
-        }
-    };
-    let clipped = net.clip_to_fence(fence);
+    let clipped = maps
+        .roads
+        .get_or_init(|| {
+            let bbox = roadnet::bbox_of(fence, 80.0);
+            log("[roads] 拉 OSM 路网…（单端点 10 秒超时）");
+            let t0 = std::time::Instant::now();
+            let net = match roadnet::fetch(bbox) {
+                Ok(n) => n,
+                Err(e) => {
+                    log(&format!("[roads] 拉路网失败（{e}），改用几何规划"));
+                    return None;
+                }
+            };
+            let clipped = net.clip_to_fence(fence);
+            let total = clipped.total_length_m();
+            if clipped.is_empty() || total < 300.0 {
+                log(&format!(
+                    "[roads] OSM 在该校区只有 {total:.0}m 可用道路，改走几何规划"
+                ));
+                return None;
+            }
+            log(&format!(
+                "[roads] 路网 {total:.0}m（用时 {:.1}s），按真实道路规划",
+                t0.elapsed().as_secs_f64()
+            ));
+            Some(clipped)
+        })
+        .as_ref()?;
     let total = clipped.total_length_m();
-    if clipped.is_empty() || total < 300.0 {
-        log(&format!(
-            "[roads] OSM 在该校区只有 {total:.0}m 可用道路，改走几何规划"
-        ));
-        return None;
-    }
-    log(&format!(
-        "[roads] 路网 {total:.0}m（用时 {:.1}s），按真实道路规划",
-        t0.elapsed().as_secs_f64()
-    ));
     let start = must.first().copied().unwrap_or(fence[0]);
-    match roadnet::route_on_roads(&clipped, start, must, want_m, seed) {
+    match roadnet::route_on_roads(clipped, start, must, want_m, seed) {
         Ok(r) => {
             // 质量门槛：路网只有几百米时，凑里程会「跳」到另一段路上，
             // 造成几十上百米的瞬移（实测 125m）。这种轨迹服务端一眼判异常，
@@ -711,44 +723,46 @@ fn try_route_on_roads(
 /// 与 OSM 那条路的区别只有数据来源；产出同样是 `FenceRoute`，下游不用
 /// 区分。质量门槛也照搬：拼接跳变超过 50m 就放弃，宁可退回几何规划。
 fn try_route_on_tiles(
+    maps: &PlanningMaps,
     fence: &[(f64, f64)],
     must: &[(f64, f64)],
     want_m: f64,
-    seed: u64,
     log: &mut dyn FnMut(&str),
     // 终点是用户指定的点时禁止末尾折返（见 `route_through_ex`）
     end_is_fixed: bool,
 ) -> Option<crate::track::fence_route::FenceRoute> {
     use crate::track::{roadnet, tileroad};
-    let bbox = roadnet::bbox_of(fence, 60.0);
-    log("[tiles] 拉高德瓦片路网…");
-    let net = match tileroad::fetch_roadnet(bbox) {
-        Ok(n) => n,
-        Err(e) => {
-            log(&format!("[tiles] 瓦片路网没拿到（{e}）"));
-            return None;
-        }
-    };
-    let clipped = net.clip_to_fence(fence);
-    let total = clipped.total_length_m();
-    if clipped.is_empty() || total < 300.0 {
-        log(&format!(
-            "[tiles] 瓦片上只有 {total:.0}m 可用道路，改走几何规划"
-        ));
-        return None;
-    }
-    log(&format!("[tiles] {}", net.source));
-    log(&format!("[tiles] 围栏内路网 {total:.0}m，按瓦片道路规划"));
+    let graph = maps
+        .tiles
+        .get_or_init(|| {
+            let bbox = roadnet::bbox_of(fence, 60.0);
+            log("[tiles] 拉高德瓦片路网…");
+            let net = match tileroad::fetch_roadnet(bbox) {
+                Ok(n) => n,
+                Err(e) => {
+                    log(&format!("[tiles] 瓦片路网没拿到（{e}）"));
+                    return None;
+                }
+            };
+            let clipped = net.clip_to_fence(fence);
+            let total = clipped.total_length_m();
+            if clipped.is_empty() || total < 300.0 {
+                log(&format!(
+                    "[tiles] 瓦片上只有 {total:.0}m 可用道路，改走几何规划"
+                ));
+                return None;
+            }
+            log(&format!("[tiles] {}", net.source));
+            log(&format!("[tiles] 围栏内路网 {total:.0}m，按瓦片道路规划"));
 
-    let start = must.first().copied().unwrap_or(fence[0]);
-    // 路线走 A* 最短路：不走死胡同、不绕冤枉路，只在打卡点之间连最合理的
-    // 一条。之前试过贪心漫游，虽然形状自然了，但会钻进支路再折返——那是
-    // 为了凑里程而绕路，不是人跑步的样子。
-    //
-    // 「不生硬」交给 soften：横向摆动 + 轻度平滑，让轨迹偏离道路中心线。
-    let graph = tileroad::build_graph(&clipped, 25.0);
-    let _ = start;
-    let _ = seed;
+            // 路线走 A* 最短路：不走死胡同、不绕冤枉路，只在打卡点之间连最合理的
+            // 一条。之前试过贪心漫游，虽然形状自然了，但会钻进支路再折返——那是
+            // 为了凑里程而绕路，不是人跑步的样子。
+            //
+            // 「不生硬」交给 soften：横向摆动 + 轻度平滑，让轨迹偏离道路中心线。
+            Some(tileroad::build_graph(&clipped, 25.0))
+        })
+        .as_ref()?;
     // 把 must 里的点投影到最近的道路节点。
     //
     // `route_through` 只沿道路节点走，25m 内没有节点时会直接忽略那个点；
@@ -773,7 +787,7 @@ fn try_route_on_tiles(
         }
     }
     // 指定终点时禁止末尾折返（折返会把末端带回几百米外）
-    match tileroad::route_through_ex(&graph, &snapped, want_m, end_is_fixed) {
+    match tileroad::route_through_ex(graph, &snapped, want_m, end_is_fixed) {
         Ok(points) => {
             let max_gap = points
                 .windows(2)
@@ -956,7 +970,7 @@ impl Default for RunParams {
 }
 
 /// 每一步的日志。
-pub type Log = dyn FnMut(&str);
+pub type Log<'a> = dyn FnMut(&str) + 'a;
 
 /// 流程产物。
 #[derive(Debug, Clone)]
@@ -1249,6 +1263,7 @@ fn plan_stage(
     pt: &PointsContext,
     pick: Option<&FencePick>,
     start_ms: i64,
+    maps: &PlanningMaps,
     log: &mut Log,
 ) -> Result<TrackStage, Error> {
     // 子阶段计时（手绘/操场），与 `dry_run` 的整段计时互不影响。
@@ -1349,11 +1364,19 @@ fn plan_stage(
         // 漏了点位由前端实时提示，用户自己补笔画。
         let mut pts =
             crate::track::fence_route::resample_with_checkpoints(custom, p.sample_step_m, &[], 0.0);
+        // 等距采样会省略不足一步的尾段。手绘和历史选段都要保留原始末点。
+        let end = custom[custom.len() - 1];
+        if pts
+            .last()
+            .is_some_and(|&last| crate::track::distance(last, end) > 1e-6)
+        {
+            pts.push(end);
+        }
         // 首尾离得近就接上，否则一圈画完终点回到起点会算成一次瞬移
         if pts.len() >= 2 {
             let (first, last) = (pts[0], pts[pts.len() - 1]);
             let gap = crate::track::geo::distance(first, last);
-            if should_close_path(gap, custom[custom.len() - 1], p.end) {
+            if should_close_path(gap, end, p.end) {
                 let steps = ((gap / p.sample_step_m).ceil() as usize).max(2);
                 for k in 1..steps {
                     let t = k as f64 / steps as f64;
@@ -1362,6 +1385,7 @@ fn plan_stage(
                         last.1 + (first.1 - last.1) * t,
                     ));
                 }
+                pts.push(first);
                 log(&format!("[track] 首尾相距 {gap:.0}m，已自动接上"));
             }
         }
@@ -1413,7 +1437,7 @@ fn plan_stage(
         let times = crate::track::planner::assign_times(n, start_ms, p.duration_sec);
         let actual = crate::track::geo::path_length(&pts);
         log(&format!(
-            "[track] 手绘轨迹缩放后 {actual:.0}m（原 {drawn:.0}m），{n} 点"
+            "[track] 手绘轨迹采样后 {actual:.0}m（原 {drawn:.0}m），{n} 点"
         ));
         crate::track::PlanResult {
             points: pts
@@ -1490,66 +1514,68 @@ fn plan_stage(
         // 纯几何模式（`prefer_roads=false`）：网络连不上 OSM / 瓦片时，
         // 这一步要白等三次超时才拿不到任何东西。用户明确不要路网，就只读
         // 本地标注禁区，形状与「Overpass 失败后」完全一致。
-        let blockers: Vec<Vec<(f64, f64)>> = if p.prefer_roads {
-            let bbox = crate::track::roadnet::bbox_of(&fence_ring, 60.0);
-            log("[block] 查 OSM 建筑/水体轮廓…");
-            let mut v: Vec<Vec<(f64, f64)>> = Vec::new();
-            // **三套坐标系必须归一到 BD-09 才能放进同一个几何判断。**
-            // 这里原来是直接 `v.extend(...)`，把三种坐标混在一个平面上：
-            //   OSM 建筑/水体   ← Overpass，WGS84（原始，无转换）
-            //   本地手绘禁区    ← 前端 Leaflet × 高德瓦片，GCJ-02
-            //   轨迹点/围栏环   ← fence.rs 已转成 BD-09
-            // 华南一带 GCJ-02 → BD-09 要偏 900 米以上（实测河源 950 m），
-            // 于是避让一直在执行，只是绕的是几百米外另一块地——看起来就是
-            // 「禁区完全没用，挪走也不变」。
-            let to_bd =
-                |poly: &Vec<(f64, f64)>, f: fn(f64, f64) -> (f64, f64)| -> Vec<(f64, f64)> {
-                    poly.iter().map(|&(la, ln)| f(la, ln)).collect()
-                };
-            match crate::track::roadnet::fetch_buildings(bbox) {
-                Ok(b) if !b.is_empty() => {
-                    log(&format!("[block] 建筑轮廓 {} 栋", b.len()));
-                    v.extend(b.iter().map(|p| to_bd(p, crate::api::coord::wgs84_to_bd09)));
+        let blockers = maps.blockers.get_or_init(|| {
+            if p.prefer_roads {
+                let bbox = crate::track::roadnet::bbox_of(&fence_ring, 60.0);
+                log("[block] 查 OSM 建筑/水体轮廓…");
+                let mut v: Vec<Vec<(f64, f64)>> = Vec::new();
+                // **三套坐标系必须归一到 BD-09 才能放进同一个几何判断。**
+                // 这里原来是直接 `v.extend(...)`，把三种坐标混在一个平面上：
+                //   OSM 建筑/水体   ← Overpass，WGS84（原始，无转换）
+                //   本地手绘禁区    ← 前端 Leaflet × 高德瓦片，GCJ-02
+                //   轨迹点/围栏环   ← fence.rs 已转成 BD-09
+                // 华南一带 GCJ-02 → BD-09 要偏 900 米以上（实测河源 950 m），
+                // 于是避让一直在执行，只是绕的是几百米外另一块地——看起来就是
+                // 「禁区完全没用，挪走也不变」。
+                let to_bd =
+                    |poly: &Vec<(f64, f64)>, f: fn(f64, f64) -> (f64, f64)| -> Vec<(f64, f64)> {
+                        poly.iter().map(|&(la, ln)| f(la, ln)).collect()
+                    };
+                match crate::track::roadnet::fetch_buildings(bbox) {
+                    Ok(b) if !b.is_empty() => {
+                        log(&format!("[block] 建筑轮廓 {} 栋", b.len()));
+                        v.extend(b.iter().map(|p| to_bd(p, crate::api::coord::wgs84_to_bd09)));
+                    }
+                    Ok(_) => log("[block] 这一带没有建筑数据"),
+                    Err(e) => log(&format!("[block] 建筑轮廓没拿到（{e}），本次不避让")),
                 }
-                Ok(_) => log("[block] 这一带没有建筑数据"),
-                Err(e) => log(&format!("[block] 建筑轮廓没拿到（{e}），本次不避让")),
+                if let Ok(w) = crate::track::roadnet::fetch_water(bbox)
+                    && !w.is_empty()
+                {
+                    log(&format!("[block] 水域 {} 片", w.len()));
+                    v.extend(w.iter().map(|p| to_bd(p, crate::api::coord::wgs84_to_bd09)));
+                }
+                // 本地手绘禁区。OSM 在国内校园基本是空白（实测某校区整个 bbox
+                // 只有 15 个 way、76 个 node，一栋楼都没有），Overpass 拿不到轮廓
+                // 时只能靠人自己在地图上圈。这份标注全账号共享，长期有效。
+                // 前端底图是高德瓦片，存下来的多边形是 GCJ-02，读取时转 BD-09。
+                let local = crate::track::roadnet::load_local_blockers();
+                if !local.is_empty() {
+                    log(&format!("[block] 本地标注禁区 {} 块", local.len()));
+                    v.extend(
+                        local
+                            .iter()
+                            .map(|p| to_bd(p, crate::api::coord::gcj02_to_bd09)),
+                    );
+                }
+                v
+            } else {
+                log("[block] 纯几何模式：跳过 OSM 建筑/水体查询");
+                let local = crate::track::roadnet::load_local_blockers();
+                let v: Vec<Vec<(f64, f64)>> = local
+                    .iter()
+                    .map(|poly| {
+                        poly.iter()
+                            .map(|&(la, ln)| crate::api::coord::gcj02_to_bd09(la, ln))
+                            .collect()
+                    })
+                    .collect();
+                if !v.is_empty() {
+                    log(&format!("[block] 本地标注禁区 {} 块", v.len()));
+                }
+                v
             }
-            if let Ok(w) = crate::track::roadnet::fetch_water(bbox)
-                && !w.is_empty()
-            {
-                log(&format!("[block] 水域 {} 片", w.len()));
-                v.extend(w.iter().map(|p| to_bd(p, crate::api::coord::wgs84_to_bd09)));
-            }
-            // 本地手绘禁区。OSM 在国内校园基本是空白（实测某校区整个 bbox
-            // 只有 15 个 way、76 个 node，一栋楼都没有），Overpass 拿不到轮廓
-            // 时只能靠人自己在地图上圈。这份标注全账号共享，长期有效。
-            // 前端底图是高德瓦片，存下来的多边形是 GCJ-02，读取时转 BD-09。
-            let local = crate::track::roadnet::load_local_blockers();
-            if !local.is_empty() {
-                log(&format!("[block] 本地标注禁区 {} 块", local.len()));
-                v.extend(
-                    local
-                        .iter()
-                        .map(|p| to_bd(p, crate::api::coord::gcj02_to_bd09)),
-                );
-            }
-            v
-        } else {
-            log("[block] 纯几何模式：跳过 OSM 建筑/水体查询");
-            let local = crate::track::roadnet::load_local_blockers();
-            let v: Vec<Vec<(f64, f64)>> = local
-                .iter()
-                .map(|poly| {
-                    poly.iter()
-                        .map(|&(la, ln)| crate::api::coord::gcj02_to_bd09(la, ln))
-                        .collect()
-                })
-                .collect();
-            if !v.is_empty() {
-                log(&format!("[block] 本地标注禁区 {} 块", v.len()));
-            }
-            v
-        };
+        });
 
         log(&format!(
             "[耗时] 建筑/水体 {:.1}s",
@@ -1560,13 +1586,20 @@ fn plan_stage(
         // 路网来源两级：OSM 优先（有真实道路等级和拓扑），拿不到再试高德
         // 瓦片。两级都失败才退回几何规划。
         let on_roads = if p.prefer_roads {
-            match try_route_on_roads(&fence_ring, &route_must, p.distance_m, seed, &mut *log) {
+            match try_route_on_roads(
+                maps,
+                &fence_ring,
+                &route_must,
+                p.distance_m,
+                seed,
+                &mut *log,
+            ) {
                 Some(r) => Some(r),
                 None => try_route_on_tiles(
+                    maps,
                     &fence_ring,
                     &route_must,
                     p.distance_m,
-                    seed,
                     &mut *log,
                     p.end.is_some(),
                 ),
@@ -1650,7 +1683,7 @@ fn plan_stage(
             wandered
         } else {
             let before = wandered.len();
-            let avoided = crate::track::fence_route::avoid_blockers(&wandered, &blockers, 3.0);
+            let avoided = crate::track::fence_route::avoid_blockers(&wandered, blockers, 3.0);
             let pushed = avoided.len().saturating_sub(before);
             if pushed > 0 {
                 log(&format!("[block] 绕开建筑/水面，多插 {pushed} 个点"));
@@ -1664,7 +1697,7 @@ fn plan_stage(
         // 禁区不该穿。与其静默失效，不如把话说清楚。
         if !blockers.is_empty() && !must.is_empty() {
             for (i, &m) in must.iter().enumerate() {
-                for poly in &blockers {
+                for poly in blockers {
                     if crate::track::fence_route::contains(poly, m.0, m.1) {
                         log(&format!(
                             "! [block] 第 {} 个打卡点落在某块禁区内部——这个点必须经过，\
@@ -1805,7 +1838,7 @@ struct TrackStage {
 
 /// ⑤ 上报采样：等时间 5 秒一格，几何仍取密采样折线。
 ///
-/// 采样率、压平、吸附、拐角补位、间隔上限这些都在这里；`dry_run` 只拿
+/// 采样率、配速、吸附、拐角补位、间隔上限这些都在这里；`dry_run` 只拿
 /// `track_points` / `real_len` / `timed` 三样东西。
 fn sample_stage(
     p: &RunParams,
@@ -1850,11 +1883,6 @@ fn sample_stage(
         }
         None => (1.0, 8.0),
     };
-    // ⓹.4 主体配速预检（判定逻辑见 `body_pace_note`）。
-    if let Some(note) = body_pace_note(p.distance_m, p.duration_sec, pol.pace_range) {
-        log(&note);
-    }
-
     let xy: Vec<(f64, f64)> = track.points.iter().map(|q| (q.lat, q.lon)).collect();
     // 采样点在弧长空间就对齐到打卡点（详见 `track::sample_by_time`）：
     // 5 秒网格的相邻点可以差 20m 以上，事后再靠吸附瞬移会扯出大间隔。
@@ -1881,53 +1909,18 @@ fn sample_stage(
         p.sample_step_m
     ));
 
-    // ⑤.5 起步窗口压平。
-    //
-    // 时间轴（retime 的结果）不能动：它已经把 15% 的时长分给了起步期。
-    // 能动的是**几何**——真机起步 86 秒只走了 18.4m，我们原来在这 15% 的
-    // 时长里匀速跑掉了 15% 的里程，`.totalDis` 眼看着涨到两百多米而首段
-    // `distance` 也同步虚高。这里把这批点沿路径压到起始的一小段弧长上，
-    // 时间戳原样保留，于是「15% 时长 / 1.1% 里程」两个比例同时成立。
-    //
-    // 顺序很关键：retime 必须看**压平前**的几何（它是按路径长度分配时间的，
-    // 看压平后的点会把时间也一起压没），所以压平放在 retime 之后。
-    let snap_cps: Vec<(f64, f64)> = cps.iter().map(|c| (c.lat, c.lng)).collect();
-    crate::track::compress_startup(
-        &mut track_points,
-        start_ms,
-        p.duration_sec,
-        Some(v_ceil),
-        &snap_cps,
-    );
-
-    // ⑤.5 压缩之后沿轨迹**重新对齐一次**采样点。
-    //
-    // 压平会把整条网格按目标弧长重铺（窗口外的点也一起动），起点附近的
-    // 采样点能整体挪出几十米；只靠 ⑤.6 的「吸附」（把点直接拽到点位坐标）
-    // 去救，位移会大到扯出 40m 的相邻间距。先在**弧长空间**把最近的那个
-    // 采样点挪到点位在轨迹上的投影（位移 ≤ 半个步长），吸附只需要收尾。
-    let aligned = crate::track::align_samples_to_checkpoints(&mut track_points, &snap_cps);
+    // 起步速度已经由分段目标和平滑窗口决定。这里仅校准几何位置，
+    // 不再重排起步段，否则会覆盖生成器的速度曲线。
+    let aligned = crate::track::align_samples_to_checkpoints(&mut track_points, &cp_pairs);
     if aligned > 0 {
-        log(&format!(
-            "√ [align] 压缩后按轨迹重新对齐打卡点 {aligned} 个"
-        ));
+        log(&format!("√ [align] 按轨迹重新对齐打卡点 {aligned} 个"));
     }
 
-    // ⑤.6 压缩之后**重新吸附打卡点**。
-    //
-    // `compress_startup` 对**所有**点按目标弧长重新插值（窗口外的点也一样），
-    // 而 `planner` / `resample_with_checkpoints` 是靠「把某个采样点精确放在
-    // 打卡点上」来满足服务端「经过点位」的。压缩一过，那批精确命中的顶点被
-    // 挪到别的弧长位置，最近采样点变成新网格间距内的随机值（实测 0.33~2.24m），
-    // `preflight` 的 `CP_MISS`（0.5m，Fatal）当场把整个提交流程拦死——
-    // `run_full` 第一句就是 `dry_run(...)?`，有必到点的跑一单都发不出去。
-    //
-    // 所以吸附必须放在**压缩之后**（压缩前吸一次没用，会被再打散），而且必须
-    // 放在 `real_len` 重算**之前**：吸附会动坐标，totalDis 得跟最终几何同源。
-    let snap = crate::track::snap_checkpoints(&mut track_points, &snap_cps);
+    // 最终位置校准后再重算实测里程。
+    let snap = crate::track::snap_checkpoints(&mut track_points, &cp_pairs);
     if !snap.items.is_empty() {
         log(&format!(
-            "√ [snap] 压缩后重新吸附打卡点 {}/{}：最近距离 {:.3}m → {:.4}m，单点最大位移 {:.2}m，相邻最大间距 {:.1}m",
+            "√ [snap] 吸附打卡点 {}/{}：最近距离 {:.3}m → {:.4}m，单点最大位移 {:.2}m，相邻最大间距 {:.1}m",
             snap.moved(),
             snap.items.len(),
             snap.worst_before(),
@@ -2049,18 +2042,21 @@ fn sample_stage(
         }
     }
 
-    // 压平后点都落在原折线上，弧长总和几乎不变，但报文的 totalDis 必须
-    // 与 `allLocJson` 末点的 totalDis 同源，所以在这里重算一次。
-    // 吸附改过坐标，这一次重算同时把吸附引起的几米变化算进去。
-    let real_len = crate::track::geo::path_length(
-        &track_points
-            .iter()
-            .map(|q| (q.lat, q.lon))
-            .collect::<Vec<_>>(),
-    )
-    .round() as i64;
+    // 用最终坐标核算里程。起步段也在运动，主体配速只统计起步之后的轨迹。
+    let real_len = len_of(&track_points).round() as i64;
+    let cutoff = start_ms + crate::track::startup_sec(p.duration_sec) * 1000;
+    let body = &track_points[track_points.partition_point(|q| q.time_ms < cutoff)..];
+    if let (Some(first), Some(last)) = (body.first(), body.last())
+        && let Some(note) = body_pace_note(
+            len_of(body),
+            (last.time_ms - first.time_ms) / 1000,
+            pol.pace_range,
+        )
+    {
+        log(&note);
+    }
 
-    // 长度漂移诊断：目标里程 vs 几何压缩/吸附后的实测里程。两者差得远
+    // 长度漂移诊断：目标里程 vs 位置校准后的实测里程。两者差得远
     // （粗采样、急剧转弯、被禁区推挤）时，报文里的 totalDis 就会和表单
     // 上填的公里数对不上，先在这一行里看见，不用等提交后回看。
     {
@@ -2102,7 +2098,7 @@ fn sample_stage(
 struct SampleStage {
     /// 上报点（按 5 秒时间网格取的采样点）。
     track_points: Vec<crate::track::TrackPoint>,
-    /// 吸附/压平后重算的实测里程（米），报文的 `totalDis` 与它同源。
+    /// 位置校准后的实测里程（米），报文的 `totalDis` 与它同源。
     real_len: i64,
     /// 采样点的 `(lat, lng, time_ms)`，给仿真用。
     timed: Vec<(f64, f64, i64)>,
@@ -2127,7 +2123,8 @@ fn inspect_probe(
         sim: &view_sim,
         params: sim_params,
         checkpoints: cp_tuples,
-        total_distance_m: view.total_distance_m as i64,
+        // 与报文顶层 totalDis 保持同一整米值。末点的小数里程由 view_sim 独立核对。
+        total_distance_m: sim_params.total_distance_m.round() as i64,
         total_time_sec: view.total_time_sec,
         total_steps: view.total_steps,
         start_time_ms: view.start_time_ms,
@@ -2390,14 +2387,26 @@ fn warn_point_order(order_seen: &[(usize, i64, String)], log: &mut Log) {
 /// 失败时返回 [`Error`]：`ErrorKind` 区分登录态、限频、网络、厂商拒绝、围栏几何
 /// 与本机 IO，调用方按类别决定提示与是否重试。
 pub fn dry_run(client: &Client, p: &RunParams, log: &mut Log) -> Result<RunOutcome, Error> {
-    dry_run_with_area_report(client, p, log, |_, _| {})
+    prepare_run(client, p, log, PlanningMode::SinglePass, |_, _| {})
 }
 
 /// 选区冲突时把原始分配交给预览页说明原因，不需要再向平台请求一次。
-pub(crate) fn dry_run_with_area_report(
+pub(crate) fn preview_with_area_report(
     client: &Client,
     p: &RunParams,
     log: &mut Log,
+    on_conflict: impl FnOnce(&FencePick, &PointsContext),
+) -> Result<RunOutcome, Error> {
+    let out = prepare_run(client, p, log, PlanningMode::Preview, on_conflict)?;
+    preview::validate(p, &out)?;
+    Ok(out)
+}
+
+fn prepare_run(
+    client: &Client,
+    p: &RunParams,
+    log: &mut Log,
+    mode: PlanningMode,
     on_conflict: impl FnOnce(&FencePick, &PointsContext),
 ) -> Result<RunOutcome, Error> {
     p.validate()?;
@@ -2502,30 +2511,64 @@ pub(crate) fn dry_run_with_area_report(
         "[耗时] 打卡点 {:.1}s",
         stage_t.elapsed().as_secs_f64()
     ));
-    stage_t = std::time::Instant::now();
+    let context = RunContext {
+        pol,
+        pick,
+        pt,
+        start_ms,
+        server_now,
+    };
+    let out = generate_run(p, context, mode, log)?;
+    log(&format!(
+        "[耗时] 全程 {:.1}s",
+        dry_t0.elapsed().as_secs_f64()
+    ));
+    Ok(out)
+}
 
-    // ④ 规划
-    let stage = plan_stage(p, &pt, pick.as_ref(), start_ms, log)?;
+/// 规划前一次性获取的账号规则、场地、点位和时间。
+struct RunContext {
+    pol: PolicyInfo,
+    pick: Option<FencePick>,
+    pt: PointsContext,
+    start_ms: i64,
+    server_now: i64,
+}
+
+fn generate_run(
+    p: &RunParams,
+    context: RunContext,
+    mode: PlanningMode,
+    log: &mut Log,
+) -> Result<RunOutcome, Error> {
+    let RunContext {
+        pol,
+        pick,
+        pt,
+        start_ms,
+        server_now,
+    } = context;
+    let mut stage_t = std::time::Instant::now();
+
+    // 保持同一组规则、点位和时间，仅预览阶段允许按采样后的实测距离调整规划。
+    let (stage, sampled) = preview::plan_sampled(p, &pol, &pt, pick.as_ref(), start_ms, mode, log)?;
     let TrackStage {
         cps,
-        blockers_used,
-        track,
         track_mode,
         stadium_fallback,
+        ..
     } = stage;
-
-    log(&format!(
-        "[耗时] 规划 {:.1}s",
-        stage_t.elapsed().as_secs_f64()
-    ));
-    stage_t = std::time::Instant::now();
-
-    // ⑤ 上报采样
     let SampleStage {
         track_points,
         real_len,
         timed,
-    } = sample_stage(p, &pol, &track, &cps, &blockers_used, start_ms, log)?;
+    } = sampled;
+
+    log(&format!(
+        "[耗时] 规划与采样 {:.1}s",
+        stage_t.elapsed().as_secs_f64()
+    ));
+    stage_t = std::time::Instant::now();
 
     // ⑥ simulate
     let sp = SimParams {
@@ -2556,7 +2599,7 @@ pub(crate) fn dry_run_with_area_report(
     // 换成报文 JSON 反解的结果，两者物理上是同一份数据。
     // uid/unid 用占位符——校验不看身份字段。
     let probe = super::submit::SubmitParams {
-        weight_kg: super::submit::DEFAULT_WEIGHT_KG,
+        weight_kg: p.weight_kg,
         uid: "probe".into(),
         unid: "0".into(),
         uuid: "00000000-0000-4000-8000-000000000000".into(),
@@ -2669,17 +2712,16 @@ pub(crate) fn dry_run_with_area_report(
     warn_point_order(&order_seen, log);
 
     log(&format!(
-        "[耗时] 采样+自检 {:.1}s · 全程 {:.1}s",
-        stage_t.elapsed().as_secs_f64(),
-        dry_t0.elapsed().as_secs_f64()
+        "[耗时] 步态模拟与自检 {:.1}s",
+        stage_t.elapsed().as_secs_f64()
     ));
 
     Ok(RunOutcome {
         policy: pol,
         fence: pick,
         points: pt,
-        track_points: track.points.len(),
-        actual_length_m: track.actual_length_m,
+        track_points: track_points.len(),
+        actual_length_m: sim.actual_length_m,
         total_steps: sim.total_steps,
         avg_cadence: sim.avg_cadence,
         report,
@@ -2697,21 +2739,7 @@ pub(crate) fn dry_run_with_area_report(
     })
 }
 
-/// 完整流程：自检通过后上传明细并提交成绩。
-///
-/// `confirm` 返回 false 时在提交前中止，已上传的 OBS 对象保留（不影响）。
-/// 主体配速提示。返回 `None` 表示不用提示。
-///
-/// **为什么要单独算主体配速**：起步窗口是「占时长但不产里程」的——
-/// `startup_sec` 秒里几乎不动，剩下的时间必须把全部里程跑完。所以真正
-/// 发出去的逐点配速是**主体配速**，不是「距离/时长」那个平均值，两者能
-/// 差半分钟以上。
-///
-/// 这个差别决定一条记录看起来红不红：学校区间 5'00"~10'00" 时，平均
-/// 5'47" 听着合规，主体却是 4'57" —— 已经在上界外面，整条线全红。生成
-/// 过程里原本没有任何地方会把这件事说出来。
-///
-/// 只提示，不改参数：距离和时长是用户选的，主体配速是它们的数学结果。
+/// 根据起步之后的实测距离和时长给出主体配速提示。没有适用的规则时返回 `None`。
 #[must_use]
 pub fn body_pace_note(
     distance_m: f64,
@@ -2726,9 +2754,7 @@ pub fn body_pace_note(
     if !(fast.is_finite() && slow.is_finite()) || slow <= 0.0 {
         return None;
     }
-    let startup = crate::track::startup_sec(duration_sec).max(0) as f64;
-    let run_sec = (duration_sec as f64 - startup).max(1.0);
-    let body_pace = 1_000.0 / (60.0 * (distance_m / run_sec));
+    let body_pace = 1_000.0 * duration_sec as f64 / (60.0 * distance_m);
     let fmt = |m: f64| {
         let mm = m.floor() as i64;
         let ss = ((m - mm as f64) * 60.0).round() as i64;
@@ -2745,12 +2771,11 @@ pub fn body_pace_note(
             "慢于上界"
         };
         return Some(format!(
-            "! [pace] 主体配速 {} {}（区间 {}~{}，起步窗口 {}s 不产里程）——逐点几乎全部会标红，建议把时长调长或距离调短。",
+            "! [pace] 主体配速 {} {}（区间 {}~{}）。",
             fmt(body_pace),
             side,
             fmt(fast),
-            fmt(slow),
-            startup as i64
+            fmt(slow)
         ));
     }
     if worst < 40.0 {
@@ -2850,9 +2875,96 @@ pub fn run_full(
     log: &mut Log,
     confirm: &mut dyn FnMut(&RunOutcome) -> bool,
 ) -> Result<RunOutcome, Error> {
-    // 前七步与 dry_run 完全一致
-    let mut out = dry_run(client, p, log)?;
+    let out = dry_run(client, p, log)?;
+    submit_prepared(client, p, out, log, confirm)
+}
 
+/// 只补齐提交时才能确定的身份等字段，坐标列与步态曲线直接取自预览。
+fn build_prepared_submission(
+    p: &RunParams,
+    out: &RunOutcome,
+    uid: &str,
+    unid: &str,
+    uuid: &str,
+) -> Result<super::submit::Submission, Error> {
+    let start_ms = out.start_ms;
+    let stop_ms = start_ms + p.duration_sec * 1000;
+    // 必到点直接复用 `dry_run` 那一份（`out.fixed`）：它是点位里 `type=2`
+    // 标记与 `fivePointJson` 的由来，自检和提交必须是同一份输入。
+    // geoFencesJson：真机的围栏对象是
+    // `{distance:0.0, id:1668, name:"学校", points:[{lat,lng,glat,glng}…]}`。
+    // 我们早先只发 `{points:[…]}`，少了 id / name / distance 三个字段——
+    // 围栏 id 在真机报文里是**只**出现在这里的（runAreaId 是 -1），
+    // 缺了它服务端就没有「这次跑的是哪个围栏」的凭据。
+    let geo_fences = out.fence.as_ref().map_or_else(
+        || "[]".into(),
+        |f| {
+            super::fence::geo_fence_json(
+                f.selected.run_area_id,
+                f.selected.fence_id,
+                &f.selected.name,
+                &f.selected.polygons[0],
+            )
+        },
+    );
+
+    let params = super::submit::SubmitParams {
+        weight_kg: p.weight_kg,
+        uid: uid.to_owned(),
+        unid: unid.to_owned(),
+        uuid: uuid.to_owned(),
+        sport_type: p.sport_type,
+        total_distance_m: out.real_length_m,
+        total_time_sec: p.duration_sec,
+        total_steps: out.total_steps,
+        start_time_ms: start_ms,
+        stop_time_ms: stop_ms,
+        // selDistance 用规则给的最小里程，不是用户设的目标
+        sel_distance_m: out.policy.min_distance,
+        sel_run_time_sec: p.duration_sec,
+        policy: out.policy.policy.to_string(),
+        // 这里给的是**真实**围栏 id：save_record 顶层 `runAreaId` 用它（没有
+        // 真机样本证明这个接口也发 -1，不改）。`fixed_point_json` 那个
+        // envelope 里的 `runAreaId` 由 submit::build 单独处理成 -1（真机值），
+        // 见 submit::payload_run_area_id。
+        run_area_id: out.fence.as_ref().map_or(-1, |f| f.selected.run_area_id),
+        geo_fences_json: geo_fences,
+        total_ascent: 0,
+        alt_range: p.alt_range,
+    };
+
+    // 报文的桶必须来自 sim，不能在这里重新生成——否则自检、提交、明细
+    // 三处数据不一致（见 submit::build 的注释）。
+    //
+    // 点位**不重建**：直接用 `dry_run` 里自检校验过的那一份
+    // （`out.submission_points`）。`build_from_points` 原样收下，一个字节都
+    // 不重算，这是 A4「两份实例」的结构性修法。
+    let submission = super::submit::build_from_points(
+        &params,
+        &out.track,
+        &out.fixed,
+        &out.sim,
+        out.submission_points.clone(),
+    )?;
+    // 结构上不可能不等（同一个 Vec 的克隆），但真出现「谁在中途改了点位」
+    // 就是 A4 回归，宁可在这里停住也别把两份数据分别发出去。
+    if submission.points != out.submission_points {
+        return Err(ErrorKind::client(
+            "点位数组在自检与提交之间被改动过（A4 回归）".into(),
+        ));
+    }
+
+    Ok(submission)
+}
+
+/// 已有完整自检结果的入口。这里开始只进行提交前检查与报文组装。
+fn submit_prepared(
+    client: &Client,
+    p: &RunParams,
+    mut out: RunOutcome,
+    log: &mut Log,
+    confirm: &mut dyn FnMut(&RunOutcome) -> bool,
+) -> Result<RunOutcome, Error> {
     // ❼.4 提交前两道闸门：被标记、被冻结，都不该继续。
     //
     // 这两件事一旦发生，继续提交只会往名单里再加一条：
@@ -2902,11 +3014,11 @@ pub fn run_full(
                         .unwrap_or(0.0);
                 }
             }
-            let after = done + p.distance_m;
+            let after = done + out.real_length_m as f64;
             let (cap, cap_src) = crate::api::policy::daily_cap_m(client, p.run_mode);
             log(&format!(
                 "[quota] 今日已跑 {done:.0}m，本次 {:.0}m，合计 {after:.0}m（日上限 {cap}m，来自 {cap_src}）",
-                p.distance_m
+                out.real_length_m as f64
             ));
             if after > cap as f64 {
                 // 超日上限直接拦：超出部分不计入有效里程，等于白跑，而且
@@ -2921,7 +3033,7 @@ pub fn run_full(
                         "今日已跑 {done:.0}m，再加 {:.0}m 合计 {after:.0}m，超过日上限 {cap}m。\n    \
                          超出部分不计入有效里程。把距离降到 {:.0}m 以内，\n    \
                          或者设 PACE_IGNORE_DAILY_LIMIT=1 硬跑。",
-                        p.distance_m,
+                        out.real_length_m as f64,
                         (cap as f64 - done).max(0.0)
                     )));
                 }
@@ -3093,6 +3205,8 @@ pub fn run_full(
     let uuid = super::client::uuid_v4().to_uppercase();
     let stop_ms = start_ms + p.duration_sec * 1000;
 
+    let submission = build_prepared_submission(p, &out, &uid, &unid, &uuid)?;
+
     // ❼.7 提交台账：**发请求之前**先把「要提交这个时间段」落盘。
     //
     // 顺序不能反过来。先发后记的话，进程在请求发出后崩掉就没有任何痕迹，
@@ -3116,71 +3230,6 @@ pub fn run_full(
     log(&format!(
         "[guard] 台账已记 pending（{start_ms} ~ {stop_ms}），提交中…"
     ));
-
-    // 必到点直接复用 `dry_run` 那一份（`out.fixed`）：它是点位里 `type=2`
-    // 标记与 `fivePointJson` 的由来，自检和提交必须是同一份输入。
-    // geoFencesJson：真机的围栏对象是
-    // `{distance:0.0, id:1668, name:"学校", points:[{lat,lng,glat,glng}…]}`。
-    // 我们早先只发 `{points:[…]}`，少了 id / name / distance 三个字段——
-    // 围栏 id 在真机报文里是**只**出现在这里的（runAreaId 是 -1），
-    // 缺了它服务端就没有「这次跑的是哪个围栏」的凭据。
-    let geo_fences = out.fence.as_ref().map_or_else(
-        || "[]".into(),
-        |f| {
-            super::fence::geo_fence_json(
-                f.selected.run_area_id,
-                f.selected.fence_id,
-                &f.selected.name,
-                &f.selected.polygons[0],
-            )
-        },
-    );
-
-    let params = super::submit::SubmitParams {
-        weight_kg: p.weight_kg,
-        uid: uid.clone(),
-        unid: unid.clone(),
-        uuid: uuid.clone(),
-        sport_type: p.sport_type,
-        total_distance_m: out.real_length_m,
-        total_time_sec: p.duration_sec,
-        total_steps: out.total_steps,
-        start_time_ms: start_ms,
-        stop_time_ms: stop_ms,
-        // selDistance 用规则给的最小里程，不是用户设的目标
-        sel_distance_m: out.policy.min_distance,
-        sel_run_time_sec: p.duration_sec,
-        policy: out.policy.policy.to_string(),
-        // 这里给的是**真实**围栏 id：save_record 顶层 `runAreaId` 用它（没有
-        // 真机样本证明这个接口也发 -1，不改）。`fixed_point_json` 那个
-        // envelope 里的 `runAreaId` 由 submit::build 单独处理成 -1（真机值），
-        // 见 submit::payload_run_area_id。
-        run_area_id: out.fence.as_ref().map_or(-1, |f| f.selected.run_area_id),
-        geo_fences_json: geo_fences,
-        total_ascent: 0,
-        alt_range: p.alt_range,
-    };
-
-    // 报文的桶必须来自 sim，不能在这里重新生成——否则自检、提交、明细
-    // 三处数据不一致（见 submit::build 的注释）。
-    //
-    // 点位**不重建**：直接用 `dry_run` 里自检校验过的那一份
-    // （`out.submission_points`）。`build_from_points` 原样收下，一个字节都
-    // 不重算，这是 A4「两份实例」的结构性修法。
-    let submission = super::submit::build_from_points(
-        &params,
-        &out.track,
-        &out.fixed,
-        &out.sim,
-        out.submission_points.clone(),
-    )?;
-    // 结构上不可能不等（同一个 Vec 的克隆），但真出现「谁在中途改了点位」
-    // 就是 A4 回归，宁可在这里停住也别把两份数据分别发出去。
-    if submission.points != out.submission_points {
-        return Err(ErrorKind::client(
-            "点位数组在自检与提交之间被改动过（A4 回归）".into(),
-        ));
-    }
 
     // 7.4.01 已移除 BODY_SENSORS，报文里不许出现心率字段
     let mut body = submission.save_record.clone();
@@ -3552,7 +3601,7 @@ pub fn detail_payload(
 /// 不再自己拼一份：
 ///
 /// 早先这个函数内部又调了一次 `point_json_full`，而且 seed（`start_ms` 而不是
-/// `start_ms ^ φ`）、平滑（不调 `smooth_point_speed`）、打卡点（`checkpoint_idxs`
+/// `start_ms ^ φ`）、速度来源、打卡点（`checkpoint_idxs`
 /// 传空）三处都与 `submit::build` 不同。同一条轨迹于是有 `id` / `count` /
 /// `radius` / `type` / `bdA` 两套值，而本地自检校验的是 `build` 那一套——
 /// 「自检守 A、上传发 B」（AUDIT-round A4、`docs/fix/FIX-A4-SINGLE-POINT-SOURCE.md`）。
@@ -3583,15 +3632,8 @@ pub fn detail_payload_rrid(
     // 报文同源）。`type=2` 的打卡标记在那边已经按坐标标好，这里不再重算，
     // 也不需要复制——`allLocJson` 直接把这个引用序列化出去。
 
-    // 圈数据：真机每 1000m 切一圈（末圈 isFullLap=false）。原来发空数组，
-    // 等于告诉服务端「这条轨迹没有分段信息」——而圈配速、分段审核都读它。
-    // 与点位同源：直接从即将上传的 pts 反解 totalDis/totalTime/bdA，
-    // 步数按里程比例从 totalSteps 分配（真机点位里没有 steps 字段）。
-    let laps = super::submit::build_laps_from_points(pts, start_ms, i64::from(sim.total_steps));
-    // 分段配速：真机是「起步段 + 20 秒窗口 + 收尾段」，`avgSpeed` 填配速
-    // （分/公里）而不是 m/s。这里和点位同源，段里程之和精确等于 totalDis。
-    let segments =
-        super::submit::build_segments_from_points(pts, start_ms, i64::from(sim.total_steps));
+    // 圈和时间段沿用模拟速度与步频的累计曲线。
+    let (laps, segments) = super::submit::motion_splits(pts, start_ms, sim);
     let run_wrap = json!({
         "allLocJson": serde_json::to_string(pts).unwrap_or_else(|_| "[]".into()),
         "useZip": false,
@@ -3745,14 +3787,14 @@ mod tests {
 
     // ---- merged from former `mod body_pace_tests` ----
 
-    /// 已经越界：2km/11min 的主体配速约 4'35"，快于 5'00" 下界。
+    /// 主体 2 公里用时 550 秒，快于 5 分/公里。
     #[test]
     fn too_fast_body_is_flagged() {
-        let note = body_pace_note(2000.0, 660, Some((5.0, 10.0))).unwrap();
+        let note = body_pace_note(2000.0, 550, Some((5.0, 10.0))).unwrap();
         assert!(note.contains("快于下界"), "{note}");
     }
 
-    /// 2km/16min：主体 7'12"，落在区间中央，不该报警。
+    /// 主体 2 公里用时 16 分钟，落在区间内。
     #[test]
     fn central_body_is_not_warned() {
         let note = body_pace_note(2000.0, 960, Some((5.0, 10.0))).unwrap();
@@ -3760,11 +3802,10 @@ mod tests {
         assert!(!note.starts_with('!'), "不该是警告：{note}");
     }
 
-    /// 贴边：2km/12min 的主体配速是 5'04"，距 5'00" 下界只有 4 秒。
-    /// 这就是用户那张图「在 5' 线上反复穿越」的直接成因。
+    /// 主体每公里 5 分 04 秒，距下界只有 4 秒。
     #[test]
     fn hugging_the_edge_warns() {
-        let note = body_pace_note(2000.0, 720, Some((5.0, 10.0))).unwrap();
+        let note = body_pace_note(2000.0, 608, Some((5.0, 10.0))).unwrap();
         assert!(note.starts_with("! [pace]"), "{note}");
         assert!(note.contains("距区间边界只有"), "{note}");
         assert!(note.contains("5'04"), "应报出主体配速，实际 {note}");
@@ -3817,6 +3858,7 @@ mod tests {
             })
             .collect();
         let sim = crate::track::SimResult {
+            motion: Vec::new(),
             speeds: vec![3.0; 50],
             cadences: vec![150.0; 50],
             strides: vec![1.2; 50],
@@ -4355,6 +4397,7 @@ mod tests {
             },
         ];
         let sim = crate::track::SimResult {
+            motion: Vec::new(),
             speeds: vec![2.0],
             cadences: vec![150.0],
             strides: vec![0.8],
@@ -4446,6 +4489,7 @@ mod tests {
             })
             .collect();
         let sim = crate::track::SimResult {
+            motion: Vec::new(),
             speeds: vec![3.0; 50],
             cadences: vec![150.0; 50],
             strides: vec![1.2; 50],
@@ -4548,7 +4592,7 @@ mod tests {
     //
     // 修复前同一条轨迹被造了两次点位：
     //
-    // - `submit::build` 那份：`seed = start_ms ^ φ`、做过 `smooth_point_speed`、
+    // - `submit::build` 那份：`seed = start_ms ^ φ`、读取模拟速度、
     //   带打卡点（`type=2` / `isFixed`）；
     // - `flow::detail_payload_rrid` 那份（**真正进 OBS 的**）：`seed = start_ms`、
     //   不平滑、不带打卡点。
@@ -4624,7 +4668,7 @@ mod tests {
 
     /// 离线造一条 1683m / 555s 的对象，带 5 个打卡点。
     ///
-    /// 链路与 `flow::dry_run` 的 ④⑤⑥ 完全一致（等时间采样 → compress_startup
+    /// 链路与 `flow::dry_run` 的 ④⑤⑥ 完全一致（等时间采样 → 速度平滑
     /// → 吸附 → real_len → simulate），只是不起网络、不碰围栏与账号。
     ///
     /// 采样那一环必须是**生产的等时间 5 秒**：下游所有断言（段表、速度三字段、
@@ -4663,7 +4707,6 @@ mod tests {
             "夹具的节奏必须是真机的 4.91s/点，实际 {:.2}s",
             st.mean_dt_sec
         );
-        crate::track::compress_startup(&mut track, START_MS, DURATION_SEC, None, &[]);
 
         // 5 个打卡点直接取轨迹顶点，保证「轨迹真的经过它们」（isPass=true）。
         let n = track.len();
@@ -4766,6 +4809,84 @@ mod tests {
             .expect("allLocJson 是 JSON 数组")
     }
 
+    #[test]
+    fn generated_record_integrates_the_same_motion_for_laps_and_timed_splits() {
+        // 前 300 秒以 2 m/s 运动，暂停 15 秒，再以 5 m/s 运动 240 秒。
+        // 后段限速至 4 m/s，模拟里程 1560 m，地图里程仍为 1800 m。
+        let track: Vec<_> = [(0, 0.0), (300, 600.0), (315, 600.0), (555, 1800.0)]
+            .into_iter()
+            .map(|(s, d)| TrackPoint {
+                lat: 30.5 + d / crate::track::geo::M_PER_DEG_LAT,
+                lon: 104.0,
+                time_ms: START_MS + s * 1000,
+            })
+            .collect();
+        let timed: Vec<_> = track.iter().map(|p| (p.lat, p.lon, p.time_ms)).collect();
+        let sim = simulate(
+            &timed,
+            &SimParams {
+                total_distance_m: 1800.0,
+                total_sec: DURATION_SEC,
+                start_ms: START_MS,
+                target_steps: Some(1404),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let f = Fixture {
+            track,
+            fixed: Vec::new(),
+            sim,
+            real_len: 1800,
+        };
+        let p = probe_params(&f);
+        let record = submit::build(&p, &f.track, &[], &f.sim).unwrap();
+        assert_eq!(record.save_record["totalDis"], 1800);
+        assert_eq!(
+            record.save_record["speed"],
+            submit::speed_field(1560.0, 555)
+        );
+        assert_eq!(record.save_record["avgStepFreq"], 152);
+        assert_eq!(record.save_record["totalSteps"], 1404);
+        assert_eq!(
+            submit::audit_derived(&record.save_record, &record.points, p.weight_kg),
+            Vec::<String>::new()
+        );
+        let detail = detail_payload_rrid(&f.sim, "test", 1, START_MS, "test", "[]", &record.points);
+        let laps: Vec<Value> = serde_json::from_str(&unzip(&detail["laps_json"])).unwrap();
+        assert_eq!(laps.len(), 2);
+        // 首公里含暂停与后段的 100 秒。运动时间 400 秒，步频偏好 156。
+        assert_eq!(laps[0]["duration"], 415);
+        assert_eq!(laps[0]["step"], 1040);
+        assert_eq!(laps[0]["avgCadence"], 150.36);
+        assert_eq!(laps[0]["avgStride"], 96.15);
+        assert_eq!(laps[0]["avgPace"], 6.9167);
+        assert_eq!(laps[1]["distance"], 560.0);
+        assert_eq!(laps[1]["step"], 364);
+        assert_eq!(laps[1]["avgCadence"], 156.0);
+        assert_eq!(laps[1]["avgStride"], 153.85);
+        let segments: Vec<Value> = serde_json::from_str(&unzip(&detail["segment_json"])).unwrap();
+        assert_eq!(segments[0]["distance"], 172.0);
+        assert_eq!(segments[0]["avgStep"], 224);
+        assert_eq!(segments[0]["avgSpeed"], 8.3333);
+        let across_pause = segments
+            .iter()
+            .find(|s| s["startTime"] == START_MS + 306_000)
+            .unwrap();
+        assert_eq!(across_pause["distance"], 44.0);
+        assert_eq!(across_pause["avgStep"], 29);
+        let steps: i64 = segments
+            .iter()
+            .map(|s| s["avgStep"].as_i64().unwrap())
+            .sum();
+        assert_eq!(steps, 1404);
+        let distance: f64 = segments
+            .iter()
+            .map(|s| s["distance"].as_f64().unwrap())
+            .sum();
+        assert!((distance - 1560.0).abs() < 1e-6);
+    }
+
     /// `save_record.fivePointJson` 的内层点位数组（envelope → 串 → 数组）。
     fn five_point_items(body: &Value) -> Vec<Value> {
         let env: Value = serde_json::from_str(
@@ -4825,6 +4946,126 @@ mod tests {
             "envelope 出现了白名单外的差异：\n  {}",
             unexpected.join("\n  ")
         );
+    }
+
+    #[test]
+    fn stadium_preview_meets_target_with_checkpoint_sampling() {
+        let p = RunParams {
+            prefer_stadium: true,
+            prefer_roads: false,
+            center_lat: 47.386,
+            center_lng: 103.956,
+            seed: 42,
+            ..Default::default()
+        };
+        let points = PointsContext {
+            coords: rect_checkpoints(160.0, 75.0)
+                .iter()
+                .map(|q| (q.lat, q.lng))
+                .collect(),
+            ..Default::default()
+        };
+        let (stage, sampled) = preview::plan_sampled(
+            &p,
+            &PolicyInfo::default(),
+            &points,
+            None,
+            START_MS,
+            PlanningMode::Preview,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(stage.track_mode, "stadium");
+        assert_eq!(stage.cps.len(), 4);
+        assert!(sampled.real_len >= 2000);
+        let xy = sampled
+            .track_points
+            .iter()
+            .map(|q| (q.lat, q.lon))
+            .collect::<Vec<_>>();
+        assert!(crate::track::path_length(&xy) >= p.distance_m);
+    }
+
+    #[test]
+    fn prepared_submission_reuses_every_preview_point_and_motion_bucket() {
+        let p = RunParams {
+            sport_type: 4,
+            run_mode: 2,
+            free_run: true,
+            steps: Some(1500),
+            weight_kg: 73.0,
+            prefer_roads: false,
+            end: Some((30.5003, 104.0004)),
+            ..Default::default()
+        };
+        let context = RunContext {
+            pol: PolicyInfo::default(),
+            pt: PointsContext::default(),
+            pick: None,
+            start_ms: START_MS,
+            server_now: START_MS + p.duration_sec * 1000 + 6000,
+        };
+        let mut out = generate_run(&p, context, PlanningMode::Preview, &mut |_| {}).unwrap();
+        preview::validate(&p, &out).unwrap();
+        let frozen = out.submission_points.clone();
+        let upload =
+            build_prepared_submission(&p, &out, "uid-test", "unid-test", "run-test").unwrap();
+        let body = &upload.save_record;
+        assert_eq!(body["startTime"], out.start_ms);
+        assert_eq!(body["stopTime"], out.start_ms + p.duration_sec * 1000);
+        assert_eq!(body["totalDis"], out.real_length_m);
+        assert!(out.real_length_m as f64 >= p.distance_m);
+        assert_eq!(body["totalSteps"], out.total_steps);
+        assert_eq!(body["avgStepFreq"], out.sim.avg_cadence.round() as i64);
+        assert_eq!(upload.points, frozen);
+        let round4 = |n: f64| (n * 10_000.0).round() / 10_000.0;
+        for (index, point) in upload.points.iter().enumerate().skip(1) {
+            assert_eq!(point["avgSpeed"], round4(out.sim.speeds[index - 1]));
+            assert_eq!(point["stepDistance"], round4(out.sim.strides[index - 1]));
+            assert_eq!(
+                point["totalTime"],
+                (out.track[index].time_ms - out.start_ms) / 1000
+            );
+        }
+        let payload = detail_payload_rrid(
+            &out.sim,
+            "uid-test",
+            123,
+            out.start_ms,
+            "run-test",
+            body["fivePointJson"].as_str().unwrap(),
+            &upload.points,
+        );
+        assert_points_identical(&frozen, &uploaded_points(&payload), "预览与明细");
+        assert_eq!(
+            submit::audit_derived(body, &upload.points, p.weight_kg),
+            Vec::<String>::new()
+        );
+        let view = submit::verify_view(body, &upload.points).unwrap();
+        assert_eq!(view.point_count, out.track.len());
+        assert_eq!(view.step_buckets.len(), out.sim.step_buckets.len());
+        assert_eq!(view.speed_buckets.len(), out.sim.speed_buckets.len());
+        for (actual, expected) in view.step_buckets.iter().zip(&out.sim.step_buckets) {
+            assert_eq!(actual.steps_num, expected.steps_num);
+        }
+        for (actual, expected) in view.speed_buckets.iter().zip(&out.sim.speed_buckets) {
+            assert!((actual.distance - expected.distance).abs() < 1e-6);
+        }
+
+        // 时间、任意一个点或目标改变都不能重用旧预览。
+        let longer = RunParams {
+            distance_m: out.actual_length_m + 1.0,
+            ..p.clone()
+        };
+        assert!(preview::validate(&longer, &out).is_err());
+        out.start_ms += 1;
+        assert!(preview::validate(&p, &out).is_err());
+        out.start_ms -= 1;
+        out.submission_points[1]["totalTime"] = json!(-1);
+        assert!(preview::validate(&p, &out).is_err());
+        out.submission_points[1] = frozen[1].clone();
+        out.submission_points[1]["gLng"] = json!(0);
+        assert!(preview::validate(&p, &out).is_err());
     }
 
     /// **A4 回归**：自检校验的点位 == 真正上传到 OBS 的点位。

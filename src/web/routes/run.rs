@@ -25,6 +25,7 @@ use crate::error::{Error, ErrorKind};
 use crate::web::dto::run::PlanForm;
 use crate::web::http::{json_err, json_err_kind, json_ok};
 use crate::web::state::{Shared, lock_state};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// 解析前端给的终点（可选）。和起点一样，进入规划器时统一为 BD-09。
@@ -58,12 +59,12 @@ pub(crate) fn handle_plan(
     state: Shared,
     body: &serde_json::Value,
 ) -> Result<(), Error> {
+    // 在第一次网络请求之前绑定账号，新请求会使旧预览失效。
+    let preview = lock_state(&state).begin_preview();
     let f = PlanForm::parse(body);
     let distance_km = f.distance_km();
     let duration_min = f.duration_min();
-    // 0 或缺失都表示「没指定」，交给模型按配速推算。
-    // 手填步数很容易和配速对不上——12 分钟 2300 步 = 192 步/分，
-    // 而 2.78 m/s 的典型步频只有 158，差 34 步会被自检判 GAIT_MISMATCH。
+    // 手填步数作为本次生成的步频偏好，在线和本地预览采用同一口径。
     let steps = f.steps();
     let sport_type = f.sport_type();
     let run_mode = f.run_mode();
@@ -83,17 +84,13 @@ pub(crate) fn handle_plan(
             Err(e) => return json_err_kind(request, &e),
         }
     } else {
-        let client = {
-            let st = lock_state(&state);
-            st.client().cloned()
-        };
-        let Some(client) = client else {
+        let Some((_, client)) = preview.as_ref() else {
             return json_err(
                 request,
                 "未登录时必须在表单里填写校区经纬度，否则不知道往哪儿规划",
             );
         };
-        match crate::api::fence::fetch_fences(&client)
+        match crate::api::fence::fetch_fences(client)
             .and_then(|fs| crate::api::fence::center_from_fences(&fs))
         {
             Ok(c) => c,
@@ -108,59 +105,55 @@ pub(crate) fn handle_plan(
         return json_err(request, "时长需在 0~120 分钟之间（超过服务端必然驳回）");
     }
 
+    let p = crate::api::flow::RunParams {
+        area_id: f.area_id,
+        center_lat: lat,
+        center_lng: lng,
+        distance_m: distance_km * 1000.0,
+        duration_sec: crate::number::round_to_i64(duration_min * 60.0).unwrap_or(0),
+        sport_type,
+        steps,
+        run_mode,
+        free_run: sport_type != 1,
+        start_at_ms,
+        custom_path: custom_path_bd09(&f),
+        end: parse_end(&f),
+        alt_range: f.alt_range(),
+        prefer_stadium: f.prefer_stadium(),
+        weight_kg: f.weight_kg(),
+        prefer_roads: f.prefer_roads(),
+        ..Default::default()
+    };
     // ---- 已登录：走真实流程拿围栏和打卡点 ----
-    {
-        let maybe_client = {
-            let st = lock_state(&state);
-            if st.logged_in() {
-                st.client().cloned()
-            } else {
-                None
+    if let Some((id, client)) = preview {
+        let mut logs = Vec::new();
+        let mut conflict = None;
+        let result = crate::api::flow::preview_with_area_report(
+            &client,
+            &p,
+            &mut |s| logs.push(s.to_owned()),
+            |area, ctx| {
+                conflict = Some((
+                    super::map_data::fence_view(area),
+                    super::map_data::point_views(ctx, Some(area)),
+                ));
+            },
+        );
+        match result {
+            Ok(o) => {
+                let data = online_preview(&o, &p, &id, &logs);
+                if !lock_state(&state).save_preview(&id, p, o) {
+                    return json_err(request, "账号已切换或已有更新的预览，请重新生成轨迹");
+                }
+                return json_ok(request, data);
             }
-        };
-        if let Some(client) = maybe_client {
-            let p = crate::api::flow::RunParams {
-                area_id: f.area_id,
-                center_lat: lat,
-                center_lng: lng,
-                distance_m: distance_km * 1000.0,
-                duration_sec: crate::number::round_to_i64(duration_min * 60.0).unwrap_or(0),
-                sport_type,
-                run_mode,
-                free_run: sport_type != 1,
-                start_at_ms,
-                custom_path: custom_path_bd09(&f),
-                end: parse_end(&f),
-                alt_range: f.alt_range(),
-                prefer_stadium: f.prefer_stadium(),
-                weight_kg: f.weight_kg(),
-                prefer_roads: f.prefer_roads(),
-                ..Default::default()
-            };
-            let logs: std::rc::Rc<std::cell::RefCell<Vec<String>>> =
-                std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            let l2 = std::rc::Rc::clone(&logs);
-            let mut log = move |s: &str| l2.borrow_mut().push(s.to_string());
-            let mut conflict = None;
-            let r =
-                crate::api::flow::dry_run_with_area_report(&client, &p, &mut log, |area, ctx| {
-                    conflict = Some((
-                        super::map_data::fence_view(area),
-                        super::map_data::point_views(ctx, Some(area)),
-                    ));
-                });
-            drop(log);
-
-            if let Ok(o) = r {
-                return respond_online(request, &o, distance_km, duration_min, p.free_run, &logs);
-            }
-            if let Err(e) = r {
+            Err(e) => {
                 if let Some((fence, checkpoints)) = conflict {
                     return json_ok(
                         request,
                         json!({
                             "ok":false, "online":true, "blocked":true, "error":e.to_string(),
-                            "logs":logs.borrow().clone(), "fence":fence, "checkpoints":checkpoints,
+                            "logs":logs, "fence":fence, "checkpoints":checkpoints,
                         }),
                     );
                 }
@@ -171,27 +164,55 @@ pub(crate) fn handle_plan(
                     json!({
                         "ok": false,
                         "error": format!("真实流程失败：{e}"),
-                        "logs": logs.borrow().clone(),
+                        "logs": logs,
                     }),
                 );
             }
         }
     }
 
-    respond_local(request, &f, lat, lng, steps, sport_type)
+    respond_local(request, &f, &p)
 }
 
-/// 在线预演成功时的响应：围栏、打卡点覆盖、抽稀轨迹、步频自相关。
-///
-/// 这一段原来长在 `handle_plan` 的 `if let Ok(o)` 里，纯搬移：逻辑和文案一字未改。
-fn respond_online(
-    request: tiny_http::Request,
+/// 分段的连续模拟值，不从取整后的桶或账号历史反推。暂停不参与运动范围。
+fn gait_preview(sim: &crate::track::SimResult) -> Value {
+    fn range(values: &[f64], scale: f64) -> Value {
+        let mut moving = values.iter().copied().filter(|v| v.is_finite() && *v > 0.0);
+        let Some(first) = moving.next() else {
+            return Value::Null;
+        };
+        let (min, max) = moving.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        json!({"min": min * scale, "max": max * scale})
+    }
+    let Some(total) = sim.motion.last() else {
+        return Value::Null;
+    };
+    json!({
+        "cadenceSpm": range(&sim.cadences, 1.0),
+        "stepLengthCm": range(&sim.strides, 100.0),
+        "speedMps": range(&sim.speeds, 1.0),
+        "distanceM": (total.distance_m * 100.0).round() / 100.0,
+        "avgSpeedMps": total.distance_m / total.elapsed_s,
+        "avgCadenceSpm": sim.avg_cadence,
+        "avgStepLengthCm": total.distance_m * 100.0 / total.steps,
+    })
+}
+
+/// 使用提交点中已经转换并取整的坐标，逐点保留起点、转弯和终点。
+fn preview_coords(points: &[Value]) -> Vec<Value> {
+    points
+        .iter()
+        .map(|p| json!([p["gLat"], p["gLng"]]))
+        .collect()
+}
+
+fn online_preview(
     o: &crate::api::flow::RunOutcome,
-    distance_km: f64,
-    duration_min: f64,
-    outdoor: bool,
-    logs: &std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-) -> Result<(), Error> {
+    p: &crate::api::flow::RunParams,
+    preview_id: &str,
+    logs: &[String],
+) -> Value {
+    let outdoor = p.free_run;
     // 围栏多边形
     let fence = o.fence.as_ref().map(super::map_data::fence_view);
 
@@ -221,161 +242,69 @@ fn respond_online(
         .collect();
 
     let passed = cps.iter().filter(|c| c["passed"] == true).count();
-    let step = (o.track.len() / 300).max(1);
-    let coords: Vec<Value> = o
-        .track
-        .iter()
-        .step_by(step)
-        // 底图是高德（GCJ-02 网格），轨迹点也要转过去才和瓦片对齐
-        .map(|t| {
-            let (gl, go) = crate::api::coord::bd09_to_gcj02(t.lat, t.lon);
-            json!([gl, go])
-        })
-        .collect();
-
-    let ac = {
-        let c: Vec<f64> = o
-            .sim
-            .step_buckets
-            .iter()
-            .map(|b| f64::from(b.steps_num))
-            .collect();
-        if c.len() >= 4 {
-            let m = c.iter().sum::<f64>() / c.len() as f64;
-            let den: f64 = c.iter().map(|x| (x - m).powi(2)).sum();
-            if den > 1e-9 {
-                c.windows(2).map(|w| (w[0] - m) * (w[1] - m)).sum::<f64>() / den
-            } else {
-                0.0
-            }
+    let ac = o.sim.step_autocorrelation().unwrap_or(0.0);
+    json!({
+        "online": true,
+        "previewId": preview_id,
+        "startTimeMs": o.start_ms,
+        "stopTimeMs": o.start_ms + p.duration_sec * 1000,
+        "distance": p.distance_m / 1000.0,
+        "duration": p.duration_sec as f64 / 60.0,
+        "actualLength": o.real_length_m,
+        "steps": o.total_steps,
+        "gait": gait_preview(&o.sim),
+        "avgCadence": (o.avg_cadence * 10.0).round() / 10.0,
+        "pointCount": o.submission_points.len(),
+        "bucketCount": o.sim.step_buckets.len(),
+        "stepAutocorr": (ac * 1000.0).round() / 1000.0,
+        "blocked": o.report.blocked(),
+        "issueSummary": o.report.summary(),
+        "issues": o.report.lines(),
+        "fence": fence,
+        "checkpoints": cps,
+        "checkpointTotal": o.points.coords.len(),
+        "checkpointPassed": passed,
+        "coords": preview_coords(&o.submission_points),
+        "mode": "online",
+        "trackMode": o.track_mode,
+        "stadiumFallback": o.stadium_fallback,
+        "policy": {
+            "minDistance": o.policy.min_distance,
+            "validTime": o.policy.valid_time,
+        },
+        "logs": logs,
+        "outdoor": outdoor,
+        "note": if outdoor {
+            "户外跑跳过围栏和打卡点查询。未提交。"
+        } else if cps.is_empty() {
+            "没有可核对的打卡点。未提交。"
         } else {
-            0.0
-        }
-    };
-
-    json_ok(
-        request,
-        json!({
-            "online": true,
-            "distance": distance_km,
-            "duration": duration_min,
-            "actualLength": o.real_length_m,
-            "steps": o.total_steps,
-            "avgCadence": (o.avg_cadence * 10.0).round() / 10.0,
-            "pointCount": o.track_points,
-            "bucketCount": o.sim.step_buckets.len(),
-            "stepAutocorr": (ac * 1000.0).round() / 1000.0,
-            "blocked": o.report.blocked(),
-            "issueSummary": o.report.summary(),
-            "issues": o.report.lines(),
-            "fence": fence,
-            "checkpoints": cps,
-            "checkpointTotal": o.points.coords.len(),
-            "checkpointPassed": passed,
-            "coords": coords,
-            "mode": "online",
-            "trackMode": o.track_mode,
-            "stadiumFallback": o.stadium_fallback,
-            "policy": {
-                "minDistance": o.policy.min_distance,
-                "validTime": o.policy.valid_time,
-            },
-            "logs": logs.borrow().clone(),
-            "outdoor": outdoor,
-            "note": if outdoor {
-                "户外跑跳过围栏和打卡点查询。未提交。"
-            } else if cps.is_empty() {
-                "没有可核对的打卡点。未提交。"
-            } else {
-                "点位来自平台，路线覆盖情况为本机估算。未提交。"
-            },
-        }),
-    )
+            "点位来自平台，路线覆盖情况为本机估算。未提交。"
+        },
+    })
 }
 
-/// 离线预览：本地合成轨迹与报文，不联网。
-///
-/// `handle_plan` 的两条路径之一（未登录、或在线预演失败后退回）。纯搬移。
+/// 离线预览只用于本地查看，不分配可提交的编号。
 fn respond_local(
     request: tiny_http::Request,
     f: &PlanForm,
-    lat: f64,
-    lng: f64,
-    steps: Option<i32>,
-    sport_type: i32,
+    p: &crate::api::flow::RunParams,
 ) -> Result<(), Error> {
     let distance_km = f.distance_km();
     let duration_min = f.duration_min();
-    let total_m = distance_km * 1000.0;
-    let total_sec = crate::number::round_to_i64(duration_min * 60.0).unwrap_or(0);
+    let sport_type = p.sport_type;
+    let total_sec = p.duration_sec;
     let start_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| crate::number::u128_to_i64_saturating(d.as_millis()));
 
-    // ── 模式：自由路线 or 操场绕圈 ──
     let mode = f.mode.as_deref().unwrap_or("free");
     let lane = f.lane();
 
-    // 离线预览用的是**固定尺寸**的标准跑道（`STRAIGHT` + `lane_radius`），
-    // 而以你填的坐标当圆心。真正提交时走的是 `try_stadium_track`——拿打卡点
-    // 反推场心、尺寸、朝向。两者不是同一条线，所以离线预览只能当「大概长这
-    // 样」看；要看真轨迹得连上服务端（在线模式会跑一次 dry_run）。
-    let (xy, _planner_len) = if mode == "stadium" {
-        let spec = crate::track::StadiumSpec::new(lat, lng).with_lane(lane);
-        let lap = crate::track::lap_length(lane);
-        let laps = (total_m / lap).max(0.5);
-        let pts = crate::track::stadium_track(&spec, laps, 5.0);
-        let l = crate::track::geo::path_length(&pts);
-        (pts, l)
-    } else {
-        let req = crate::track::PlanRequest {
-            center_lat: lat,
-            center_lng: lng,
-            checkpoints: Vec::new(),
-            total_distance_m: total_m,
-            total_sec,
-            start_ms,
-            sport_type,
-            // 5m 一个采样点。实测真机三条记录都是 4.8m/点
-            // （1.93km/406 点、1.81km/375 点、2.04km/419 点），
-            // 改成 10m 点数就只剩一半，反而和真机对不上。
-            sample_step_m: 5.0,
-            end: None,
-        };
-        use rand::SeedableRng;
-        let mut rng =
-            rand::rngs::StdRng::seed_from_u64(crate::number::i64_to_u64(start_ms).unwrap_or(0));
-        let t = match crate::track::plan(&req, &mut rng) {
-            Ok(t) => t,
-            Err(e) => return json_err_kind(request, &e),
-        };
-        let pts: Vec<(f64, f64)> = t.points.iter().map(|p| (p.lat, p.lon)).collect();
-        (pts, t.actual_length_m)
+    let track_points = match crate::api::flow::local_preview_track(p, start_ms, lane) {
+        Ok(points) => points,
+        Err(e) => return json_err_kind(request, &e),
     };
-
-    // ── 上报采样：等时间 5 秒（真机节奏）──
-    //
-    // 以前是「按 5m 密采样出点 → 由速度反推时间戳」，同一条 1683m/555s 的
-    // 轨迹会在预览里画 337 个点、1.65 秒一个，真机是 114 个点、4.91 秒一个
-    // ——预览和真正提交上去的那份数据不是一个节奏。这里跟 `flow::dry_run`
-    // 走同一条采样路径（几何仍是 5m 密折线，上报点按 5 秒沿折线取）。
-    // 这一支是「自由规划」预览，`PlanRequest.checkpoints` 是空的，
-    // 所以没有点位可对齐（带点位的支路在 `flow::dry_run`）。
-    let cp_pairs: Vec<(f64, f64)> = Vec::new();
-    let times = crate::track::sample_times(total_sec, start_ms, crate::track::SAMPLE_INTERVAL_SEC);
-    let track_points: Vec<crate::track::TrackPoint> = crate::track::sample_by_time(
-        &xy,
-        &times,
-        crate::number::i64_to_u64(start_ms).unwrap_or(0),
-        &crate::track::KinParams::default(),
-        1.0,
-        8.0,
-        &[],
-        &cp_pairs,
-    );
-    if track_points.len() < 2 {
-        return json_err(request, "时间戳生成失败");
-    }
     let real_len = crate::track::geo::path_length(
         &track_points
             .iter()
@@ -388,12 +317,12 @@ fn respond_local(
         .map(|q| (q.lat, q.lon, q.time_ms))
         .collect();
 
-    // ── 生物力学合成 ──
+    // ── 分段步态模拟 ──
     let sim_params = crate::track::SimParams {
         total_distance_m: real_len as f64,
         total_sec,
         start_ms,
-        target_steps: steps,
+        target_steps: p.steps,
         seed: crate::number::i64_to_u64(start_ms).unwrap_or(0),
         ..Default::default()
     };
@@ -423,9 +352,6 @@ fn respond_local(
 
     // ── 报文 ──
     //
-    // 这里原来把 jitter 写死成 vec![1.0; n] 再交给 build，结果所有桶权重
-    // 相同，步数退化成常数序列（一阶自相关 ≈ 0），正是 README 说「一眼假」
-    // 的那种机器指纹。现在 build 直接取 sim 的桶，不再吃 jitter。
     let params = crate::api::submit::SubmitParams {
         weight_kg: f.weight_kg(),
         uid: "preview".into(),
@@ -450,58 +376,26 @@ fn respond_local(
         Ok(s) => s,
         Err(e) => return json_err_kind(request, &e),
     };
-    let track = crate::track::PlanResult {
-        points: track_points.clone(),
-        checkpoints: Vec::new(),
-        actual_length_m: real_len as f64,
-    };
-
-    // 轨迹点抽稀给前端画图（全量 400+ 点没必要都传）
-    let step = (track.points.len() / 200).max(1);
-    let coords: Vec<serde_json::Value> = track
-        .points
-        .iter()
-        .step_by(step)
-        .map(|p| json!([p.lat, p.lon]))
-        .collect();
-
-    let bucket_count = (total_sec / 10).max(1);
     let issues: Vec<String> = report.lines();
-    let ac = {
-        let c: Vec<f64> = sim
-            .step_buckets
-            .iter()
-            .map(|b| f64::from(b.steps_num))
-            .collect();
-        if c.len() >= 4 {
-            let m = c.iter().sum::<f64>() / c.len() as f64;
-            let den: f64 = c.iter().map(|x| (x - m).powi(2)).sum();
-            if den > 1e-9 {
-                c.windows(2).map(|w| (w[0] - m) * (w[1] - m)).sum::<f64>() / den
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        }
-    };
+    let ac = sim.step_autocorrelation().unwrap_or(0.0);
     json_ok(
         request,
         json!({
             "distance": distance_km,
             "duration": duration_min,
             "steps": steps,
+            "gait": gait_preview(&sim),
             "predictedSpeed": sub.save_record["speed"],
             "predictedCalorie": sub.save_record["calorie"],
             "avgStepFreq": sub.save_record["avgStepFreq"],
             "complete": sub.save_record["complete"],
             "signature": sub.save_record["signature"],
             "payloadBytes": serde_json::to_string(&sub.save_record).map_or(0, |s| s.len()),
-            "pointCount": track.points.len(),
-            "actualLength": (track.actual_length_m * 100.0).round() / 100.0,
-            "bucketCount": bucket_count,
-            "checkpoints": track.checkpoints.len(),
-            "coords": coords,
+            "pointCount": sub.points.len(),
+            "actualLength": real_len,
+            "bucketCount": sim.step_buckets.len(),
+            "checkpoints": cp_tuples.len(),
+            "coords": preview_coords(&sub.points),
             "mode": mode,
             // 离线预览不是真实提交的几何：操场模式这里画的是固定尺寸标准跑道，
             // 在线提交时是从打卡点反推的椭圆。前端据此提示一句。
@@ -517,16 +411,7 @@ fn respond_local(
     )
 }
 
-// ---------- 记分跑：学期进度 ----------
-
-// ---------- 账号管理 ----------
-
-/// 解析手绘轨迹。
-///
-/// 前端底图是高德，瓦片按 GCJ-02 网格切，Leaflet 拿到手的就是 GCJ-02，
-/// 提交报文要 BD-09，所以逐点 `gcj02_to_bd09`。
-/// 少于 2 个点当作没传，退回算法规划。
-/// 手绘轨迹从 GCJ-02（Leaflet 拿到的高德网格）转到 BD-09（提交口径）。
+/// 把手绘或历史路线的 GCJ-02 坐标转换为规划器使用的 BD-09。
 pub(crate) fn custom_path_bd09(f: &PlanForm) -> Option<Vec<(f64, f64)>> {
     f.custom_path().map(|pts| {
         pts.into_iter()
@@ -535,130 +420,38 @@ pub(crate) fn custom_path_bd09(f: &PlanForm) -> Option<Vec<(f64, f64)>> {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewRequest {
+    preview_id: String,
+    expect_uid: Option<String>,
+}
+
 pub(crate) fn handle_run(
     request: tiny_http::Request,
     state: Shared,
     body: &Value,
 ) -> Result<(), Error> {
-    let f = PlanForm::parse(body);
-    let distance_km = f.distance_km();
-    let duration_min = f.duration_min();
-    let center_in = f.center();
-    let run_mode = f.run_mode();
-    let start_at_ms = f.start_at_ms();
-    let sport_type = f.sport_type();
-
-    // 提交前核对当前会话账号。
-    //
-    // 出过两次事：为了对比登录过另一个号，回来忘了切，记录落到别人账号下，
-    // 本地没有删除接口，只能去 App 里手动删。调用方给了 `expectUid` 就核对，
-    // 对不上直接拒。**注意这个校验必须落在 `handle_run` 里**——上一版误加到了
-    // `handle_batch`，那条入口根本没人走，等于没加。
-    if let Some(want) = f.expect_uid() {
-        let now = { lock_state(&state).current.clone() };
-        let now_str = now.clone().unwrap_or_else(|| "（未登录）".into());
-        if now.as_deref() != Some(want) {
-            return json_err(
-                request,
-                &format!("当前登录的是 {now_str}，不是 expectUid 指定的 {want}，已拒绝提交"),
-            );
-        }
-    }
-
-    if distance_km <= 0.0 || distance_km > 42.0 {
-        return json_err(request, "距离需在 0~42 公里之间");
-    }
-    if duration_min <= 0.0 || duration_min > 120.0 {
-        return json_err(request, "时长需在 0~120 分钟之间（超过服务端必然驳回）");
-    }
-
-    // 先克隆 client 再放锁——后面 fetch_fences 是网络请求，持着 Mutex
-    // 做 IO 会让 /api/accounts 之类的请求全部排队，页面看起来像服务死了。
-    let client = {
-        let st = lock_state(&state);
-        if !st.logged_in() {
-            return json_err(request, "请先登录");
-        }
-        let Some(c) = st.client() else {
-            return json_err(request, "当前账号没有可用会话，请重新登录");
-        };
-        c.clone()
+    let Ok(form) = PreviewRequest::deserialize(body) else {
+        return json_err(request, "请先在线生成轨迹，提交时只需提供预览编号");
     };
-
-    // 中心点：请求里没给就用围栏反推。
-    //
-    // 这里原来兜底成 `(30.5, 104.0)`（成都），而校区在东北某平原校区。围栏拉取
-    // 一旦失败，闭环就变成「成都 → 各打卡点 → 成都」，规划器报
-    // 「最短闭环 1777736m」，用户看到一条跨越半个中国的轨迹。
-    //
-    // 兜底坐标不该出现在业务路径上：拿不到真实位置就明确报错，别静默
-    // 生成一条荒唐轨迹——错误信息比一条假轨迹有用。
-    let (clat, clng) = match center_in {
-        Some((a, b)) => match input_to_bd09(a, b, f.coord_sys()) {
-            Ok(c) => c,
-            Err(e) => return json_err_kind(request, &e),
-        },
-        _ => match crate::api::fence::fetch_fences(&client)
-            .and_then(|fs| crate::api::fence::center_from_fences(&fs))
-        {
-            // 空围栏（geoFences=null）由 center_from_fences 报可诊断的错误，
-            // 不能对空数组取 [0]（issue #36）。
-            Ok(c) => c,
-            // 错误信息自带诊断（geoFences 个数、各围栏点数、字段名），
-            // 用户直接贴过来就能判断是「服务端没数据」还是「字段改名了」。
-            Err(e) => {
-                return json_err_kind(request, &e);
-            }
-        },
+    let expected_uid = form.expect_uid.as_deref().filter(|v| !v.is_empty());
+    let preview = lock_state(&state).take_preview(&form.preview_id, expected_uid);
+    let (account_id, client, p, outcome) = match preview {
+        Ok(ready) => ready,
+        Err(e) => return json_err(request, &e.to_string()),
     };
-
-    let custom_path = custom_path_bd09(&f);
-
-    let p = crate::api::flow::RunParams {
-        area_id: f.area_id,
-        center_lat: clat,
-        center_lng: clng,
-        distance_m: distance_km * 1000.0,
-        duration_sec: crate::number::round_to_i64(duration_min * 60.0).unwrap_or(0),
-        sport_type,
-        run_mode,
-        free_run: sport_type != 1,
-        start_at_ms,
-        custom_path,
-        alt_range: f.alt_range(),
-        prefer_stadium: f.prefer_stadium(),
-        prefer_roads: f.prefer_roads(),
-        ..Default::default()
-    };
-
-    // 日志用共享容器，闭包借用结束后还能读
-    let logs: std::rc::Rc<std::cell::RefCell<Vec<String>>> =
-        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let logs2 = std::rc::Rc::clone(&logs);
-    let mut log = move |s: &str| logs2.borrow_mut().push(s.to_string());
-    let mut confirm = |_o: &crate::api::flow::RunOutcome| true;
-
-    let result = crate::api::flow::run_full(&client, &p, &mut log, &mut confirm);
-    drop(log);
-
+    let mut logs = Vec::new();
+    let result =
+        crate::api::flow::submit_preview(&client, &p, outcome, &mut |s| logs.push(s.to_owned()));
     match result {
         Ok(o) => {
-            // 记下这次提交的时刻。
-            //
-            // 这个字段原来从没被更新过——`last_submit_ms` 只在切换账号时
-            // 保留旧值，永远是 0。于是静默窗口判断 `now - last_submit >= 600s`
-            // 恒成立，客户端这边等于完全不拦；连续点几下全发给服务端，
-            // 每次都要等它回 10603 才知道太频繁。
+            // 请求期间可能切换账号，只更新实际提交的账号。
             if o.submitted {
-                {
-                    let mut st = lock_state(&state);
-                    if let Some(id) = st.current.clone() {
-                        let now = crate::crypto::envelope::now_ms();
-                        if let Some(a) = st.book.get_mut(&id) {
-                            a.last_submit_ms = now;
-                        }
-                        st.persist();
-                    }
+                let mut st = lock_state(&state);
+                if let Some(account) = st.book.get_mut(&account_id) {
+                    account.last_submit_ms = crate::crypto::envelope::now_ms();
+                    st.persist();
                 }
             }
             json_ok(
@@ -669,13 +462,13 @@ pub(crate) fn handle_run(
                 "distance": o.real_length_m,
                 "steps": o.total_steps,
                 "cadence": o.avg_cadence,
-                "points": o.track_points,
+                "points": o.submission_points.len(),
                 "obsKeys": o.obs_keys.len(),
-                "logs": logs.borrow().clone(),
+                "logs": logs,
                 }),
             )
         }
-        Err(e) => json_err(request, &format!("{e}\n---\n{}", logs.borrow().join("\n"))),
+        Err(e) => json_err(request, &format!("{e}\n---\n{}", logs.join("\n"))),
     }
 }
 
@@ -685,6 +478,69 @@ mod tests {
     use crate::api::coord::{bd09_to_gcj02, gcj02_to_bd09};
     use crate::track::geo::distance;
     use crate::web::dto::run::PlanForm;
+
+    #[test]
+    fn map_retains_every_submission_point_including_the_last() {
+        let points: Vec<_> = (0..602)
+            .map(|i| serde_json::json!({"gLat": 30.0 + f64::from(i) / 10000.0, "gLng":104.0}))
+            .collect();
+        let coords = super::preview_coords(&points);
+        assert_eq!(coords.len(), points.len());
+        for (p, xy) in points.iter().zip(coords) {
+            assert_eq!(xy[0], p["gLat"]);
+            assert_eq!(xy[1], p["gLng"]);
+        }
+    }
+
+    #[test]
+    fn submission_cannot_override_saved_route_or_duration() {
+        use super::PreviewRequest;
+        use serde_json::{from_value, json};
+        assert!(from_value::<PreviewRequest>(json!({"previewId":"test"})).is_ok());
+        for body in [
+            json!({"distance": 2,"duration":12}),
+            json!({"previewId":"test", "customPath":[[30,100],[30,101]]}),
+            json!({"previewId":"test", "duration":13}),
+        ] {
+            assert!(from_value::<PreviewRequest>(body).is_err());
+        }
+    }
+
+    #[test]
+    fn preview_uses_generated_ranges_in_display_units_without_pauses() {
+        let p = crate::track::SimParams {
+            start_ms: 0,
+            total_sec: 30,
+            total_distance_m: 53.0,
+            target_steps: Some(60),
+            ..Default::default()
+        };
+        let at = |m: f64, time| (m / crate::track::geo::M_PER_DEG_LAT, 104.0, time);
+        let points = [
+            at(0.0, 0),
+            at(13.0, 10_000),
+            at(13.0, 20_000),
+            at(53.0, 30_000),
+        ];
+        let sim = crate::track::simulate(&points, &p).unwrap();
+        let gait = super::gait_preview(&sim);
+        for (key, lo, hi) in [
+            ("speedMps", 1.3, 4.0),
+            ("cadenceSpm", 120.0, 180.0),
+            ("stepLengthCm", 65.0, 400.0 / 3.0),
+        ] {
+            assert!((gait[key]["min"].as_f64().unwrap() - lo).abs() < 1e-7);
+            assert!((gait[key]["max"].as_f64().unwrap() - hi).abs() < 1e-7);
+        }
+        assert_eq!(gait["distanceM"], 53.0);
+        for (key, expected) in [
+            ("avgSpeedMps", 53.0 / 30.0),
+            ("avgCadenceSpm", 100.0),
+            ("avgStepLengthCm", 106.0),
+        ] {
+            assert!((gait[key].as_f64().unwrap() - expected).abs() < 1e-7);
+        }
+    }
 
     /// 围栏环必须从 BD-09 转到 GCJ-02，且转换量级要**明显可见**。
     ///

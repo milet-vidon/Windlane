@@ -190,7 +190,7 @@ pub(crate) fn handle_switch(
     if st.book.get(id).is_none() {
         return json_err(request, "账号不存在");
     }
-    st.current = Some(id.to_string());
+    st.set_current(Some(id.to_string()));
     json_ok(request, json!({"current": id}))
 }
 

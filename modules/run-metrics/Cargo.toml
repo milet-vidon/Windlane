@@ -1,0 +1,10 @@
+[package]
+name = "run-metrics"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Offline running gait simulation and interval analysis"
+publish = false
+
+[lints]
+workspace = true

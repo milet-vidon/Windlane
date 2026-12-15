@@ -1,5 +1,5 @@
 [workspace]
-members = ["modules/settings", "modules/protocol", "modules/mobile"]
+members = ["modules/settings", "modules/protocol", "modules/mobile", "modules/run-metrics"]
 
 # Lint baseline for the whole workspace (#58). Anything not listed here keeps
 # the default setting. `missing_docs` is on (every public item says what it is
@@ -36,7 +36,7 @@ toml = "1.1.4"
 
 [package]
 name = "windlane"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2024"
 # 依赖链把 icu_* 钉在 1.88（idna → url → ureq），低于这个版本直接编译不过。
 rust-version = "1.88"
@@ -65,6 +65,8 @@ name = "windlane"
 # --- 配置层 ---
 windlane-settings = { path = "modules/settings" }
 windlane-protocol = { path = "modules/protocol" }
+# --- 运动分段与步态 ---
+run-metrics = { path = "modules/run-metrics" }
 # --- 错误层 ---
 thiserror = "2"
 # --- 协议层 ---

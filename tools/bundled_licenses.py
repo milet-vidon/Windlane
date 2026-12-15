@@ -21,7 +21,7 @@ TARGETS = {
 }
 
 
-def dependency_names():
+def dependency_names(local_packages):
     packages = set()
     for target, package in TARGETS.items():
         tree = subprocess.check_output(
@@ -31,7 +31,7 @@ def dependency_names():
         )
         for line in tree.splitlines():
             name, version, *_ = line.split()
-            if not name.startswith("windlane"):
+            if (name, version.removeprefix("v")) not in local_packages:
                 packages.add((name, version.removeprefix("v")))
     return sorted(packages)
 
@@ -48,7 +48,8 @@ def render():
     sums = {(p["name"], p["version"]): p["checksum"] for p in locked if "checksum" in p}
     texts = defaultdict(list)
     index = []
-    for name, version in dependency_names():
+    local = {(p["name"], p["version"]) for p in locked if "source" not in p}
+    for name, version in dependency_names(local):
         stem = f"{name}-{version}"
         with tarfile.open(archive_for(stem, sums[name, version])) as archive:
             data = archive.extractfile(f"{stem}/Cargo.toml").read().decode()

@@ -8,6 +8,7 @@ async function loadAccounts() {
     const current = r.current ?? r.accounts?.find(a => a.current)?.id ?? '';
     if (renderedAccount !== undefined && current !== renderedAccount) {
       // Do not keep another user's map or record details on screen.
+      discardPreview();
       location.reload();
       return r;
     }
@@ -54,6 +55,7 @@ function renderAccounts(r) {
 let accActionBusy = false;
 async function accountAction(act, id) {
   if (accActionBusy) return;
+  if (id === renderedAccount || act === 'switch' || act === 'login') previewInputsChanged();
   accActionBusy = true;
   // 记下每个按钮原本的可用状态：失败或用户取消时按原样恢复，
   // 不能一律恢复成可用（「退出」对未登录账号本来就该是禁用的）。

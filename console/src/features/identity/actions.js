@@ -3,6 +3,7 @@ $('accAdd').onclick = async () => {
   const p = $('accPass').value;
   const m = $('accMsg');
   if (!u || !p) { m.textContent = '手机号和密码都要填'; m.className = 'msg err'; return; }
+  previewInputsChanged();
   const btn = $('accAdd');
   busy(btn, true);
   m.textContent = '登录中（极验本地求解，可能要几秒）…';
@@ -28,6 +29,7 @@ $('accAdd').onclick = async () => {
 
 $('accLoginAll').onclick = async () => {
   const m = $('accMsg');
+  previewInputsChanged();
   const btn = $('accLoginAll');
   busy(btn, true);
   m.textContent = '批量登录中…';

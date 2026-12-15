@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const source = file => readFileSync(new URL('./src/features/'+file+'.js', import.meta.url),'utf8');
-const files = ['geo/map','geo/drawing','geo/coordinates','records/trace','geo/route-shape','records/route-venue','records/route-focus','session/preview'];
+const files = ['geo/map','geo/drawing','geo/coordinates','records/trace','geo/route-shape','records/route-venue','records/route-focus','session/fields','session/preview'];
 const ringGcj = [[30,110],[31,110],[31,111],[30,111]];
 const venues = [
   {id:7, name:'另一个地点', ringGcj:ringGcj.map(([a,b])=>[a+5,b])},
@@ -14,10 +14,11 @@ const venues = [
 
 function setup(fences=venues) {
   const inputs={}, calls=[], drawn=[], changes=[], messages=[];
-  const $ = key => inputs[key] ??= {id:key,value:'',classList:{toggle(){},add(){},contains(){return false;}}, dispatchEvent(){}};
+  const $ = key => inputs[key] ??= {id:key,value:'',classList:{toggle(){},add(){},contains(){return false;}}, dispatchEvent(){},addEventListener(){}};
   $('rMode').value='history';
   $('histFollow').checked=true;
   $('rDist').value='1.2';
+  $('rDur').value='12';
   $('rSteps').value='';
   $('fenceSel').disabled=true;
   const active = runInNewContext(files.map(source).join('\n;\n') + `
@@ -26,7 +27,7 @@ function setup(fences=venues) {
     syncHistoryLocation();
     ({historyAreaBody, activeHistoryPath, fetchFencesAndPoints, historyPointSummary, changeHistoryPoint, clearLoc})
   `, {
-    $, document:{addEventListener(type,handler){if (type==='change') changes.push(handler);}},
+    $, renderedAccount:'tester', document:{addEventListener(type,handler){if (type==='change') changes.push(handler);}},
     window:{__fences:fences}, URLSearchParams, Event, matchMedia:()=>({matches:false}),
     histRoute:{pts:[[30.2,110.2],[30.2,110.3]]}, histLayer:null,
     previewLayer:null, trackLayer:null, lastFence:null, lastCheckpoints:[], map:null, layer:null,
@@ -181,4 +182,18 @@ test('query and preview keep identical manual coordinates and CRS before convers
   }
   f.calls[1].resolve({ok:false,error:'示例'});
   await preview;
+});
+
+test('a late point query cannot remove the newer preview in free mode',async()=>{
+  const f=setup(venues.map(v=>({...v,ring:v.ringGcj})));
+  f.selectVenue(1);
+  const query=f.fetchFencesAndPoints();
+  const plan=f.$('planBtn').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.$('llFetch').disabled,false);
+  f.calls[1].resolve({ok:false,error:'重新规划',fence:venues[1],checkpoints:[]});
+  await plan;
+  f.calls[0].resolve({fence:venues[1],points:[{gcjLat:30.2,gcjLng:110.21}]});
+  await query;
+  assert.deepEqual(f.drawn,[[]]);
 });

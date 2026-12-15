@@ -1,8 +1,7 @@
 /* ---------- 复用历史路线 ----------
  * 选中的历史轨迹存在 histRoute 里：切换路线模式、重新查记录都不会清掉它，
  * 只有点「清除路线」才丢。它同时写进 localStorage，刷新页面也还在。
- * 历史模式下「真实提交」把这条轨迹作为 customPath 提交（GCJ-02，后端转 BD-09，
- * 与 OBS 轨迹的坐标口径一致）。 */
+ * 生成预览时把历史路线作为 customPath 传给后端，单次提交沿用预览的完整轨迹。 */
 const HIST_KEY = 'pf.histRoute';
 const SAVED_KEY = 'pf.savedRoutes';
 let histRoute = cleanHistoryRoute(readStore(HIST_KEY, null));
@@ -30,7 +29,7 @@ function setHistRoute(route) {
   renderHistInfo();
 }
 
-/* 实际提交给后端的 mode：历史路线勾了「操场绕圈」时按操场提交，后端用这条轨迹生成环。 */
+/* 生成轨迹的 mode：历史路线勾选「操场绕圈」时按操场规划。 */
 function submitMode() {
   const m = $('rMode').value;
   return m === 'history' && $('histLap') && $('histLap').checked ? 'stadium' : m;

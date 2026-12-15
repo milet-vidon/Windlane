@@ -57,6 +57,7 @@ function strokesLength() {
   return m;
 }
 function redrawStrokes() {
+  if ($('rMode').value === 'draw') previewInputsChanged();
   if (!map) return;
   if (drawLayer) map.removeLayer(drawLayer);
   drawLayer = L.featureGroup().addTo(map);
@@ -96,31 +97,16 @@ function redrawStrokes() {
     txt += ` · 点位 ${hit}/${lastCheckpoints.length}`;
     if (missed.length) txt += `（漏 ${missed.join(',')}）`;
   }
-  // 目标里程 vs 实际画了多长 —— 后端只会往日志写一句，界面上看不见。
-  // 画短了照样能提交，但成绩按实际里程算，等于白画；这里当场告诉用户差多少。
+  // 手绘长度只作参考，生成后以预览显示的实际里程为准。
   if (strokes.length) {
     const targetKm = parseFloat($('rDist') && $('rDist').value);
     const drawnKm = m / 1000;
     if (Number.isFinite(targetKm) && targetKm > 0) {
       const diff = targetKm - drawnKm;
-      if (diff > targetKm * 0.1) {
-        txt += ` · 目标 ${targetKm.toFixed(2)} km，还差 ${(diff * 1000).toFixed(0)} m`;
-      } else if (diff < -targetKm * 0.3) {
-        // 画多了不会报错，但成绩只看实际里程，多出来的白跑
-        txt += ` · 比目标多 ${(-diff * 1000).toFixed(0)} m（成绩按 ${drawnKm.toFixed(2)} km 算）`;
+      if (diff > 0) {
+        txt += ` · 目标 ${targetKm.toFixed(2)} km，还差 ${Math.ceil(diff * 1000)} m`;
       } else {
-        txt += ` · 目标 ${targetKm.toFixed(2)} km ✓`;
-      }
-    }
-    // 首尾没接上：后端只在 1~120m 之间自动补一段，超了就不补，
-    // 提交时会被判「相邻点跳变」。这条比里程差更要紧，必须当场说。
-    const flatAll = [];
-    for (const st of strokes) flatAll.push(...st);
-    if (flatAll.length >= 2) {
-      const gap = metersBetween(flatAll[0], flatAll[flatAll.length - 1]);
-      if (gap > 120) {
-        txt += ` · ⚠ 起点和终点差 ${gap.toFixed(0)} m，超过 120 m 不会自动接上，`;
-        txt += `提交会被判跳变，建议补一笔接回去`;
+        txt += ` · 已画到目标 ${targetKm.toFixed(2)} km，请以生成后的实际里程为准`;
       }
     }
   }
@@ -230,6 +216,7 @@ function initDrawing() {
       // 太小的当成误点，不记
       const dN = metersBetween([b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]);
       if (dN >= 8) {
+        previewInputsChanged();
         localBlockers.push(blockerRectFromBounds(b));
         drawBlockers();
       }
@@ -267,7 +254,7 @@ function initDrawing() {
     if (!merged) return;
     setDrawMode(false);
     $('drawInfo').textContent =
-      `已采用 ${(strokesLength() / 1000).toFixed(2)} km，点“生成轨迹”或直接提交`;
+      `已采用 ${(strokesLength() / 1000).toFixed(2)} km，请点「生成轨迹」核对路线`;
   };
 }
 

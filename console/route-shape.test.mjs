@@ -138,7 +138,7 @@ test('two distant routes refresh the GCJ start and end, reject a late points res
     `
   ].join('\n;\n');
   const f = runInNewContext(hooks,{document, $, api, Event, URLSearchParams, clearTimeout,
-    busy(btn,state){btn.disabled=state;},stopOtherMapModes(){},syncVenues(){},setOut(){},esc:String, window:{__fences:[]}, map:null, layer:null,
+    busy(btn,state){btn.disabled=state;},discardPreview(){},stopOtherMapModes(){},syncVenues(){},setOut(){},esc:String, window:{__fences:[]}, map:null, layer:null,
     previewLayer:null, trackLayer:null, lastFence:null,lastCheckpoints:[],drawPreview(){logs.push('preview');},
     matchMedia:()=>({matches:false})});
   $('atlasCard').classList.contains = () => false;

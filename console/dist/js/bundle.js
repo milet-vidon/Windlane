@@ -135,6 +135,8 @@ function setMsg(t, cls) { const m = $('msg'); m.textContent = t; m.className = '
 
 /* ---------- 进入主界面 ---------- */
 function enter(me) {
+  // 账号切换时清除上一次预览中的个人参考值，并使仍在等待的预览失效。
+  if (recordsGeneration) resetRouteLayers();
   $('login').style.display = 'none';
   $('entry').hidden = true;
   $('app').style.display = 'block';
@@ -170,6 +172,7 @@ async function loadEgress() {
 $('logout').onclick = async () => {
   // 退出登录 = 让服务端 token 失效 + 清本地登录态。
   // 账号和存盘密码都留着，下次打开页面点「重登」即可，不用重新输密码。
+  discardPreview();
   const btn = $('logout');
   btn.disabled = true;
   btn.textContent = '退出中…';
@@ -265,6 +268,7 @@ function fmtPaceMin(v) {
 function readDur(dist) {
   if (!$('rAutoDur').checked) return parseFloat($('rDur').value) || 0;
   const d = autoDur(dist);
+  if ($('rDur').value !== d.toFixed(2)) previewInputsChanged();
   $('rDur').value = d.toFixed(2);
   return d;
 }
@@ -274,7 +278,7 @@ function altBody() {
   const lo = parseFloat($('rAltMin').value);
   const hi = parseFloat($('rAltMax').value);
   if (lo > -500 && hi < 9000 && hi > lo + 1) return { altMin: lo, altMax: hi };
-  return { altMin: 35, altMax: 49 };
+  return { altMin: 38, altMax: 49 };
 }
 
 function syncDurHint() {
@@ -301,9 +305,98 @@ function syncDurHint() {
 });
 syncDurHint();
 
+// 预览只在本页内有效。记录回填后的表单值，校验时不再抽取时长或拼接路线。
+const previewFields = [
+  'rMode','rRunMode','rDist','rDur','rAutoDur','rPaceMin','rPaceMax','rWhen','rAt','rDays','rAgo',
+  'rSteps','rWeight','rLane','rNoRoads','rAltMin','rAltMax','llCoord','llLat','llLng',
+  'endLat','endLng','fenceSel','histFollow','histLap','histArea'
+];
+let currentPreview = null;
+let submittingPreview = false;
+
+function previewSettings() {
+  return JSON.stringify([renderedAccount, routeRevision, ...previewFields.map(id => {
+    const field = $(id);
+    return [field.value, field.checked];
+  })]);
+}
+
+function discardPreview(message) {
+  const previous = currentPreview;
+  currentPreview = null;
+  $('runBtn').disabled = true;
+  $('runBtn').title = '请先生成可提交的在线轨迹';
+  if (!previous) return;
+  if (!previous.previewId) busy($('planBtn'), false);
+  if (message) setOut(message);
+}
+
+function previewInputsChanged() {
+  if (currentPreview) discardPreview('设置已更改，请重新生成轨迹。');
+}
+
+function isCurrentPreview(preview) {
+  if (currentPreview !== preview) return false;
+  if (preview.settings === previewSettings()) return true;
+  previewInputsChanged();
+  return false;
+}
+
+for (const id of previewFields) {
+  $(id).addEventListener('input', previewInputsChanged);
+  $(id).addEventListener('change', previewInputsChanged);
+}
+
 ;
 // features/session/preview
+// 范围只计运动分段，均值按全程计算。模拟总步数已取整，不用于反推连续步态。
+function simulatedGaitHtml({gait, steps, actualLength, avgCadence}, targetSteps) {
+  const distance = gait?.distanceM;
+  const distanceHtml = Number.isFinite(distance) && Math.abs(distance - actualLength) > 1
+    ? `<div class="kv"><span>模拟里程</span><b>${distance} m</b></div>
+       <div class="note">分段速度受限，平均速度和平均步长按模拟里程计算。</div>` : '';
+  const target = targetSteps > 0 && steps !== targetSteps ? `（目标 ${targetSteps} 步）` : '';
+  const count = Number.isSafeInteger(steps) && steps > 0
+    ? `<div class="kv"><span>本次模拟步数</span><b>${steps} 步${target}</b></div>` : '';
+  const metric = (name, data, mean, unit, digits = 1) => {
+    const range = gaitRangeValue(data, digits);
+    const avg = Number.isFinite(mean) ? mean.toFixed(digits) : '';
+    const row = (label, value) => `<div class="kv"><span>${label}</span><b>${value} ${unit}</b></div>`;
+    // 匀速等情况下，范围和均值按显示精度完全相同，只展示一次。
+    const showRange = range && (!avg || range !== String(Number(avg)));
+    return (avg ? row('模拟平均' + name, avg) : '')
+      + (showRange ? row('模拟' + name + '范围', range) : '');
+  };
+  // 仅没有 gait 对象的旧服务使用旧口径。新响应缺少某项时，保留该项已有的分段范围。
+  const summary = gait ?? {
+    avgCadenceSpm:avgCadence,
+    avgStepLengthCm:steps > 0 && actualLength > 0 ? 100 * actualLength / steps : null
+  };
+  return distanceHtml + count
+    + metric('步频', summary.cadenceSpm, summary.avgCadenceSpm, '步/分')
+    + metric('步长', summary.stepLengthCm, summary.avgStepLengthCm, '厘米/步')
+    + metric('速度', summary.speedMps, summary.avgSpeedMps, '米/秒', 2);
+}
+
+function previewIssue(r, targetKm) {
+  if (r.online !== true) return '本地预览无法提交，请登录后重新生成轨迹。';
+  if (r.blocked) return '请处理自检问题后重新生成轨迹。';
+  if (r.actualLength + 1e-7 < targetKm * 1000) return '实际里程未达到目标，请调整路线后重新生成轨迹。';
+  if (typeof r.previewId !== 'string' || !r.previewId.trim() ||
+      !Number.isFinite(r.actualLength) || !Number.isSafeInteger(r.steps) || r.steps <= 0 ||
+      !Number.isSafeInteger(r.startTimeMs) || !Number.isSafeInteger(r.stopTimeMs) ||
+      r.startTimeMs <= 0 || r.stopTimeMs <= r.startTimeMs || !Number.isFinite(new Date(r.stopTimeMs).getTime()) ||
+      !Array.isArray(r.coords) || r.coords.length < 2 || r.coords.length !== r.pointCount ||
+      !r.coords.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) &&
+        Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180)) {
+    return '预览数据不完整，请重新生成轨迹。';
+  }
+  return '';
+}
+
 $('planBtn').onclick = async () => {
+  if (submittingPreview) return;
+  discardPreview();
   if (followingHistory() && !Array.isArray(window.__fences)) {
     const route = histRoute;
     await fitToAccountArea();
@@ -312,40 +405,45 @@ $('planBtn').onclick = async () => {
   if (followingHistory() && window.__fences.length && !currentHistoryCenter() && $('rRunMode').value === '1') {
     return setOut('这条轨迹没有匹配到场地，请先核对校区中心。',true);
   }
-  const revision = beginRouteRequest();
-  let st = null;
-  try { st = await resolveStartAt(); } catch (e) { if (revision === routeRevision && e.message !== '已取消') setOut(e.message, true); return; }
-  if (revision !== routeRevision) return;
+  beginRouteRequest();
   const dist = parseFloat($('rDist').value);
   const dur = readDur(dist);
-  const stepsRaw = $('rSteps').value.trim();
-  const steps = stepsRaw === '' ? null : parseInt(stepsRaw, 10);
+  const sportType = parseInt($('rRunMode').value, 10) || 1;
+  const sourceId = $('rMode').value === 'history' ? histRoute?.rrid : null;
+  const steps = Number($('rSteps').value);
   if (!(dist > 0) || !(dur > 0)) return setOut('距离和时长要填正数', true);
+  if (!Number.isInteger(steps) || steps < 0 || steps > 2147483647) return setOut('目标步数需填有效的正整数，留空可自动估算。', true);
   if (historyMissing()) return setOut('复用历史路线模式下还没选路线：去记录里点「用这条历史路线」', true);
 
+  const preview = {settings:previewSettings(), sportType};
+  currentPreview = preview;
   const btn = $('planBtn');
   busy(btn, true);
   setOut('生成中…');
   try {
+    const st = await resolveStartAt();
+    if (!isCurrentPreview(preview)) return;
+    const customPath = routeCustomPath();
+    if ($('rMode').value === 'draw' && !customPath) return setOut('请先绘制路线。',true);
     const r = await api('/api/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         distance: dist, duration: dur,
-        steps: (Number.isFinite(steps) && steps > 0) ? steps : 0,
+        steps,
         mode: submitMode(), weight: parseFloat($('rWeight').value) || undefined, lane: parseInt($('rLane').value, 10) || 1,
         preferRoads: !$('rNoRoads').checked,
-        sportType: parseInt($('rRunMode').value, 10) || 1,
-        runMode: (parseInt($('rRunMode').value, 10) || 1) === 1 ? 1 : 2,
+        sportType,
+        runMode: sportType === 1 ? 1 : 2,
         ...altBody(),
         startAtMs: (st ? st.startMs : undefined),
         ...locBody(),
         ...historyAreaBody(),
         ...endBody(),
-        customPath: routeCustomPath()
+        customPath
       })
     });
-    if (revision !== routeRevision) return;
+    if (!isCurrentPreview(preview)) return;
     if (r.ok === false) {
       if (Array.isArray(r.checkpoints)) {
         // 场外点导致整批停止时，仅展示本次原始分配，避免把旧轨迹当成此次预览。
@@ -366,18 +464,19 @@ $('planBtn').onclick = async () => {
       }
       return;
     }
+    const historyHtml = gaitPreviewHtml(recordRows, dur * 60 / dist, sportType, sourceId);
     if (historyMode() && !r.online) {
       drawPreview(activeHistoryPath(),null,[]);
       setOut('未连到在线规划服务，当前只显示选中的历史路线。');
+      $('planOut').insertAdjacentHTML('beforeend', historyHtml);
       return;
     }
     setOut('');
     const modeTxt = historyMode() ? ($('histLap').checked ? '历史路线绕圈' : '历史路线')
       : r.mode === 'stadium' ? `操场第 ${r.lane} 道`
       : (r.mode === 'draw' ? '手绘轨迹' : '自由路线');
-    const acTxt = r.stepAutocorr != null
-      ? `${r.stepAutocorr.toFixed(3)} ${r.stepAutocorr < 0.1 ? '(偏低)' : '(正常)'}`
-      : '-';
+    const issue = previewIssue(r, dist);
+    const acTxt = Number.isFinite(r.stepAutocorr) ? r.stepAutocorr.toFixed(3) : '—';
     const issueHtml = (r.issues && r.issues.length)
       ? r.issues.map(t => {
           const cls = t.includes('致命') ? 'err' : (t.includes('警告') ? 'warn' : '');
@@ -388,7 +487,7 @@ $('planBtn').onclick = async () => {
       ? `<div class="kv"><span>规则最小里程</span><b>${r.policy.minDistance} m</b></div>
          <div class="kv"><span>规则有效时长</span><b>${r.policy.validTime} s</b></div>`
       : '';
-    const outdoor = r.outdoor ?? ($('rRunMode').value === '4');
+    const outdoor = r.outdoor ?? (sportType === 4);
     const fenceHtml = outdoor ? '' : r.fence
       ? `<div class="kv"><span>围栏</span><b class="${r.fence.fallback ? 'warn' : 'ok'}">${esc(r.fence.name)}${r.fence.fallback ? `（兜底 ${Math.round(r.fence.distance)}m）` : ''}</b></div>`
       : '<div class="kv"><span>围栏</span><b class="warn">未取到</b></div>';
@@ -399,14 +498,16 @@ $('planBtn').onclick = async () => {
       : '';
     $('planOut').innerHTML = `
       <div class="kv"><span>模式</span><b>${r.online ? '已连服务端' : '本地合成'} · ${modeTxt}</b></div>
+      ${issue ? `<div class="msg warn">${issue}</div>` : ''}
+      <div class="kv"><span>实际里程</span><b>${r.actualLength} m</b></div>
+      ${simulatedGaitHtml(r, steps)}
+      ${historyHtml}
       ${fenceHtml}
       ${cpHtml}
       ${policyHtml}
-      <div class="kv"><span>实际里程</span><b>${r.actualLength} m</b></div>
       <div class="kv"><span>轨迹点数</span><b>${r.pointCount}</b></div>
       <div class="kv"><span>地图</span><b class="ok">${r.coords && r.coords.length ? `已画 ${r.coords.length} 点（取消勾选「预览轨迹」可隐藏）` : '没有轨迹点可画'}</b></div>
       <div class="kv"><span>时间桶</span><b>${r.bucketCount}</b></div>
-      <div class="kv"><span>平均步频</span><b>${(r.avgCadence ?? 0).toFixed(1)} 步/分</b></div>
       <div class="kv"><span>步数自相关</span><b>${acTxt}</b></div>
       ${(() => {
         // 实际走的支路。请求里选「操场绕圈」不代表真绕成操场——打卡点不像
@@ -423,10 +524,19 @@ $('planBtn').onclick = async () => {
       <div class="note">${esc(r.note)}</div>`;
     drawPreview(r.coords, r.fence, r.checkpoints);
     if (!outdoor) historyPointSummary(r.checkpoints, r.fence);
+    if (!issue && isCurrentPreview(preview)) {
+      const {previewId, startTimeMs, stopTimeMs, actualLength, steps} = r;
+      Object.assign(preview, {previewId, startTimeMs, stopTimeMs, actualLength, steps});
+      $('runBtn').title = '确认后提交本次预览的完整轨迹';
+      $('runBtn').disabled = false;
+    }
   } catch (e) {
-    if (revision === routeRevision) setOut(e.message, true);
+    if (isCurrentPreview(preview)) setOut(e.message === '已取消' ? '已取消生成轨迹。' : e.message, true);
   } finally {
-    if (revision === routeRevision) busy(btn, false);
+    if (currentPreview === preview) {
+      if (!preview.previewId) currentPreview = null;
+      busy(btn, false);
+    }
   }
 };
 
@@ -476,43 +586,31 @@ $('semBtn').onclick = async () => {
 
 ;
 // features/session/submit
-/* ---------- 真跑 ---------- */
+// 真实提交只消费已确认的在线预览。取消确认保留预览，发送后即使超时也不重试。
+$('runBtn').disabled = true;
 $('runBtn').onclick = async () => {
-  const dist = parseFloat($('rDist').value);
-  const dur = readDur(dist);
-  if (!(dist > 0) || !(dur > 0)) return setOut('距离和时长要填正数', true);
-  const mode = parseInt($('rRunMode').value, 10) || 1;
-  const modeName = {1: '记分跑', 4: '户外跑'}[mode] || '记分跑';
-  if (historyMissing()) return setOut('复用历史路线模式下还没选路线：去记录里点「用这条历史路线」', true);
-  let st = null;
-  try { st = await resolveStartAt(); } catch (e) { if (e.message !== '已取消') setOut(e.message, true); return; }
-  const when = st ? `${st.startText} ~ ${st.stopText}` : '现在开始';
-  if (!confirm(`确认提交 ${modeName}：${dist} km / ${dur} 分钟？\n时间：${when}\n\n提交后 10 分钟内不能再跑。`)) return;
+  if (submittingPreview) return;
+  const preview = currentPreview;
+  if (!preview?.previewId) return setOut('请先生成可提交的在线轨迹。', true);
+  if (!isCurrentPreview(preview)) return;
+  const {previewId, startTimeMs, stopTimeMs, actualLength, steps, sportType} = preview;
+  const modeName = sportType === 4 ? '户外跑' : '记分跑';
+  const displayTime = ms => new Date(ms).toLocaleString('zh-CN', {hour12:false});
+  const duration = fmtDur((stopTimeMs - startTimeMs) / 1000);
+  if (!confirm(`确认按预览路线提交${modeName}？\n${actualLength} 米 · ${duration} · ${steps} 步\n${displayTime(startTimeMs)} 至 ${displayTime(stopTimeMs)}\n\n提交后 10 分钟内不能再跑。`)) return;
+  if (!isCurrentPreview(preview)) return;
 
   const btn = $('runBtn');
+  discardPreview();
+  submittingPreview = true;
+  $('planBtn').disabled = true;
   busy(btn, true);
   setOut('提交中，别关页面…');
   try {
     const r = await api('/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        distance: dist, duration: dur,
-        // 户外跑（自由跑）走 runMode=2 策略（无时段限制）；记分跑 runMode=1。
-        runMode: mode === 1 ? 1 : 2,
-        // 跑法选什么就发什么：1 记分跑 / 4 户外跑（自由跑，实测同一类）。
-        sportType: mode,
-        mode: submitMode(), weight: parseFloat($('rWeight').value) || undefined,
-        lane: parseInt($('rLane').value, 10) || 1,
-        preferRoads: !$('rNoRoads').checked,
-        ...altBody(),
-        startAtMs: (st ? st.startMs : undefined),
-        ...locBody(),
-        ...historyAreaBody(),
-        ...endBody(),
-        // 手绘 / 复用历史路线都把坐标带上；后端按 GCJ-02 转 BD-09
-        customPath: routeCustomPath()
-      })
+      body: JSON.stringify({previewId})
     });
     setOut('');
     $('planOut').innerHTML = `
@@ -526,10 +624,12 @@ $('runBtn').onclick = async () => {
       ${r.logs && r.logs.length ? `<details style="margin-top:8px"><summary style="cursor:pointer;color:var(--dim)">流程日志</summary><pre class="mono" style="font-size:11px;max-height:240px;overflow:auto;white-space:pre-wrap">${esc(r.logs.join('\n'))}</pre></details>` : ''}`;
     loadRecords();
   } catch (e) {
-    setOut(e.message, true);
-    $('planOut').innerHTML = `<div class="msg err">提交失败</div><pre class="mono" style="font-size:11px;white-space:pre-wrap;max-height:300px;overflow:auto">${esc(e.message)}</pre>`;
+    $('planOut').innerHTML = `<div class="msg err">未确认提交成功，请先查看跑步记录。</div><pre class="mono" style="font-size:11px;white-space:pre-wrap;max-height:300px;overflow:auto">${esc(e.message)}</pre>`;
   } finally {
+    submittingPreview = false;
+    $('planBtn').disabled = false;
     busy(btn, false);
+    btn.disabled = true;
   }
 };
 
@@ -600,8 +700,14 @@ function drawPreview(coords, fence, checkpoints, keepView = false) {
   // 不消失，叠两三条就看不见底下的路。
   if (trackLayer) { map.removeLayer(trackLayer); trackLayer = null; }
   if (coords && coords.length) {
-    trackLayer = L.layerGroup();
-    L.polyline(coords, { color: tok('--accent'), weight: 4, opacity: 0.9 }).addTo(trackLayer);
+    // 直接绘制预览返回的全部 GCJ-02 采样点，保留弯道和终点。
+    trackLayer = L.featureGroup();
+    L.polyline(coords, { color: tok('--accent'), weight: 4, opacity: 0.9, smoothFactor: 0 }).addTo(trackLayer);
+    const mark = (point, label, color, radius) => L.circleMarker(point, {
+      radius, color:'#fff', weight:2, fillColor:color, fillOpacity:1
+    }).bindTooltip(label).addTo(trackLayer);
+    mark(coords[0], '预览起点', '#ff9200', 9);
+    mark(coords.at(-1), '预览终点', '#eb4743', 6);
     // 生成成功就把线亮出来：这个复选框默认不勾，用户点完「生成轨迹」只看到
     // 自检通过、地图上一片空白，会以为生成失败（#2 报的就是这个）。想隐藏
     // 再取消勾选即可，下一次生成会重新亮。
@@ -660,12 +766,11 @@ function drawPreview(coords, fence, checkpoints, keepView = false) {
   if (followingHistory()) {
     if (keepView) return;
     if (!coords && cps.some(p => p.insideFence === false)) return fitHistoryPoints();
-    return focusHistoryPath();
+    if (!trackLayer) return focusHistoryPath();
   }
-  try {
-    const b = group.getBounds();
-    fitRegion(b, 30);
-  } catch (e) {}
+  const bounds = group.getBounds();
+  if (trackLayer) bounds.extend(trackLayer.getBounds());
+  fitRegion(bounds, 30);
 }
 
 ;
@@ -818,6 +923,7 @@ async function loadAccounts() {
     const current = r.current ?? r.accounts?.find(a => a.current)?.id ?? '';
     if (renderedAccount !== undefined && current !== renderedAccount) {
       // Do not keep another user's map or record details on screen.
+      discardPreview();
       location.reload();
       return r;
     }
@@ -864,6 +970,7 @@ function renderAccounts(r) {
 let accActionBusy = false;
 async function accountAction(act, id) {
   if (accActionBusy) return;
+  if (id === renderedAccount || act === 'switch' || act === 'login') previewInputsChanged();
   accActionBusy = true;
   // 记下每个按钮原本的可用状态：失败或用户取消时按原样恢复，
   // 不能一律恢复成可用（「退出」对未登录账号本来就该是禁用的）。
@@ -962,6 +1069,7 @@ $('accAdd').onclick = async () => {
   const p = $('accPass').value;
   const m = $('accMsg');
   if (!u || !p) { m.textContent = '手机号和密码都要填'; m.className = 'msg err'; return; }
+  previewInputsChanged();
   const btn = $('accAdd');
   busy(btn, true);
   m.textContent = '登录中（极验本地求解，可能要几秒）…';
@@ -987,6 +1095,7 @@ $('accAdd').onclick = async () => {
 
 $('accLoginAll').onclick = async () => {
   const m = $('accMsg');
+  previewInputsChanged();
   const btn = $('accLoginAll');
   busy(btn, true);
   m.textContent = '批量登录中…';
@@ -1535,6 +1644,7 @@ function initLoc() {
   $('endPick').onclick = () => setEndPickMode(!endPickMode);
   $('endClear').onclick = () => {
     if (followingHistory()) return changeHistoryPoint('end',null);
+    previewInputsChanged();
     $('endLat').value = '';
     $('endLng').value = '';
     drawEndMarker();
@@ -1573,6 +1683,7 @@ function initLoc() {
       return;
     }
     if (endPickMode) {
+      previewInputsChanged();
       const ll = ev.latlng;
       $('endLat').value = ll.lat.toFixed(6);
       $('endLng').value = ll.lng.toFixed(6);
@@ -1691,6 +1802,7 @@ function strokesLength() {
   return m;
 }
 function redrawStrokes() {
+  if ($('rMode').value === 'draw') previewInputsChanged();
   if (!map) return;
   if (drawLayer) map.removeLayer(drawLayer);
   drawLayer = L.featureGroup().addTo(map);
@@ -1730,31 +1842,16 @@ function redrawStrokes() {
     txt += ` · 点位 ${hit}/${lastCheckpoints.length}`;
     if (missed.length) txt += `（漏 ${missed.join(',')}）`;
   }
-  // 目标里程 vs 实际画了多长 —— 后端只会往日志写一句，界面上看不见。
-  // 画短了照样能提交，但成绩按实际里程算，等于白画；这里当场告诉用户差多少。
+  // 手绘长度只作参考，生成后以预览显示的实际里程为准。
   if (strokes.length) {
     const targetKm = parseFloat($('rDist') && $('rDist').value);
     const drawnKm = m / 1000;
     if (Number.isFinite(targetKm) && targetKm > 0) {
       const diff = targetKm - drawnKm;
-      if (diff > targetKm * 0.1) {
-        txt += ` · 目标 ${targetKm.toFixed(2)} km，还差 ${(diff * 1000).toFixed(0)} m`;
-      } else if (diff < -targetKm * 0.3) {
-        // 画多了不会报错，但成绩只看实际里程，多出来的白跑
-        txt += ` · 比目标多 ${(-diff * 1000).toFixed(0)} m（成绩按 ${drawnKm.toFixed(2)} km 算）`;
+      if (diff > 0) {
+        txt += ` · 目标 ${targetKm.toFixed(2)} km，还差 ${Math.ceil(diff * 1000)} m`;
       } else {
-        txt += ` · 目标 ${targetKm.toFixed(2)} km ✓`;
-      }
-    }
-    // 首尾没接上：后端只在 1~120m 之间自动补一段，超了就不补，
-    // 提交时会被判「相邻点跳变」。这条比里程差更要紧，必须当场说。
-    const flatAll = [];
-    for (const st of strokes) flatAll.push(...st);
-    if (flatAll.length >= 2) {
-      const gap = metersBetween(flatAll[0], flatAll[flatAll.length - 1]);
-      if (gap > 120) {
-        txt += ` · ⚠ 起点和终点差 ${gap.toFixed(0)} m，超过 120 m 不会自动接上，`;
-        txt += `提交会被判跳变，建议补一笔接回去`;
+        txt += ` · 已画到目标 ${targetKm.toFixed(2)} km，请以生成后的实际里程为准`;
       }
     }
   }
@@ -1864,6 +1961,7 @@ function initDrawing() {
       // 太小的当成误点，不记
       const dN = metersBetween([b.getSouth(), b.getWest()], [b.getNorth(), b.getEast()]);
       if (dN >= 8) {
+        previewInputsChanged();
         localBlockers.push(blockerRectFromBounds(b));
         drawBlockers();
       }
@@ -1901,7 +1999,7 @@ function initDrawing() {
     if (!merged) return;
     setDrawMode(false);
     $('drawInfo').textContent =
-      `已采用 ${(strokesLength() / 1000).toFixed(2)} km，点“生成轨迹”或直接提交`;
+      `已采用 ${(strokesLength() / 1000).toFixed(2)} km，请点「生成轨迹」核对路线`;
   };
 }
 
@@ -1979,6 +2077,7 @@ function initBlockers() {
   $('blockStart').onclick = () => setBlockMode(!blockMode);
   $('blockUndo').onclick = () => {
     if (!localBlockers.length) return;
+    previewInputsChanged();
     localBlockers.pop();
     drawBlockers();
   };
@@ -2014,6 +2113,7 @@ function initBlockers() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ polys: localBlockers }),
       });
+      previewInputsChanged();
       $('blockInfo').textContent = `已保存 ${r.saved} 块禁区，之后的轨迹会绕开`;
       setBlockMode(false);
     } catch (e) {
@@ -2152,7 +2252,7 @@ async function selectRec(r, el) {
   try {
     const d = await api('/api/record/' + rrid);
     if (generation !== detailGeneration) return;
-    let pts = findTrack(d);
+    let pts = findTrack(d), obs;
     // 服务端详情不带轨迹点（jsonFromObs=1 时 App 也去查手机本地库），
     // 但轨迹对象一直在 OBS 里：key 是 run_data/{rrid/1000000}/{rrid}.json。
     // 拉下来 → gzip 解压 → 取 run_data.allLocJson → 就能画线。
@@ -2164,23 +2264,27 @@ async function selectRec(r, el) {
     // 这里永远判不出「没点位」，OBS 兜底就再也走不到了。
     if (pts.length === 0) {
       $('detail').innerHTML = '<span class="spin"></span> 从 OBS 拉轨迹…';
-      const obs = await obsTrack(rrid, d);
+      obs = await obsTrack(rrid, d);
       if (generation !== detailGeneration) return;
-      if (obs && obs.length) pts = obs;
+      pts = obs.pts;
     }
+    const ranges = await detailGaitRanges(d, obs?.samples);
+    if (generation !== detailGeneration) return;
+    rememberGaitDetail(r, d, ranges);
+    const html = detailHtml(d, pts.length, ranges, r);
     if (pts.length > 1) {
       const line = L.polyline(pts, { color: '#316ee5', weight: 5, opacity: .9 }).addTo(layer);
       L.circleMarker(pts[0], { radius: 6, color: '#ff9200', fillOpacity: 1 }).addTo(layer);
       L.circleMarker(pts[pts.length - 1], { radius: 6, color: '#f85149', fillOpacity: 1 }).addTo(layer);
       if (!historyOwnsMap()) fitRegion(line.getBounds(), 24);
       map.invalidateSize();
-      $('detail').innerHTML = detailHtml(d, pts.length);
+      $('detail').innerHTML = html;
       addUseRouteButton(pts, rrid, d);
     } else {
       // 画不出线时**不要移动地图**。这里原来 setView 到成都 (30.5,104.0)，
       // 一个东北某平原校区的记录点进去，地图直接跳到四川，比不画线更迷惑。
       // 保持当前视图即可，用户自己知道这条记录在哪跑的。
-      $('detail').innerHTML = detailHtml(d, pts.length) +
+      $('detail').innerHTML = html +
         (pts.length === 1
           ? '<div style="margin-top:8px;color:var(--dim)">这条记录只有 1 个有效点位，连不成线。' +
             '（按「有有效点位就不去 OBS」的规则，这里不再兜底。）</div>'
@@ -2194,14 +2298,21 @@ async function selectRec(r, el) {
   }
 }
 
-function detailHtml(d, n) {
+function gaitRangeText(range, unit, sample) {
+  if (!range) return '—';
+  const value = n => Number(n.toFixed(1));
+  const limits = range.count === 1 ? value(range.min) : `最低 ${value(range.min)}，最高 ${value(range.max)}`;
+  return `${limits} ${unit}（${range.count} ${sample}）`;
+}
+
+function detailHtml(d, n, ranges = {}, row = {}) {
   const g = (k, alt) => d[k] ?? alt;
   const dist = km(d, 'totalDistance', 'totalDis', 'total_distance');
   const vdist = km(d, 'validDistance', 'validDis', 'valid_distance');
   const secs = int(g('totalTime', g('total_time')));
   const vsecs = int(g('validTime', g('valid_time')));
   const cal = int(g('calorie'));
-  const freq = int(g('avgStepFreq', g('avg_step_freq', g('stepFreq'))));
+  const {cadence, stride, estimated} = gaitAverage({...row, ...d});
   const reason = g('unCompleteReason', g('uncomplete_reason'));
   // reasonList 是逐条规则的判定：complete=false 的那几条就是没达标的原因
   const reasons = Array.isArray(d.reasonList)
@@ -2216,7 +2327,10 @@ function detailHtml(d, n) {
     ['总时长', fmtDur(secs)],
     ['有效时长', fmtDur(vsecs)],
     ['配速', pace(dist, secs)],
-    ['步频', freq ? freq + ' 步/分' : '—'],
+    ['全程平均步频', cadence ? cadence.toFixed(1) + ' 步/分' : '—'],
+    ['10 秒步频', gaitRangeText(ranges.cadence, '步/分', '个有步数的完整时段')],
+    ['全程平均步长', stride ? stride.toFixed(1) + ' 厘米/步' + (estimated ? '（估算）' : '') : '—'],
+    ['每公里平均步长', gaitRangeText(ranges.stride, '厘米/步', '个完整公里')],
     ['消耗', cal ? cal + ' 千卡' : '—'],
     ['轨迹点', n ? n + ' 个' : '无'],
   ];
@@ -2250,6 +2364,60 @@ async function ungzipB64(b64) {
   const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const out = new Blob([bin]).stream().pipeThrough(new DecompressionStream('gzip'));
   return await new Response(out).text();
+}
+
+// 详情可能直接带数组或 JSON 字符串。OBS 把步频和分圈各自压成 gzip + base64。
+// 每项只用第一份可用数据，避免同一时段重复计数。损坏的列不影响轨迹或其他列。
+async function readGaitRange(sources, measure) {
+  for (let rows of sources) {
+    if (typeof rows === 'string' && rows.trim()) {
+      try {
+        rows = JSON.parse(rows.trimStart().startsWith('[') ? rows : await ungzipB64(rows));
+      } catch { continue; }
+    }
+    if (!Array.isArray(rows)) continue;
+    let min = Infinity, max = 0, count = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const value = measure(row);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+      count++;
+    }
+    if (count) return {min, max, count};
+  }
+  return null;
+}
+
+async function detailGaitRanges(d, obs) {
+  const number = v => typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN;
+  // 末段可能按 10 秒补齐时间戳。分清相对毫秒与绝对时间，排除越过终点的窗口。
+  const timestamp = v => v >= 1e12 ? v : v >= 1e9 ? v * 1000 : NaN;
+  const runStart = timestamp(number(d.startTime ?? d.start_time));
+  const runStop = timestamp(number(d.stopTime ?? d.stop_time));
+  const durationMs = number(d.totalTime ?? d.total_time) * 1000;
+  const lastMs = runStop || (durationMs > 0 ? runStart + durationMs : NaN);
+  const [cadence, stride] = await Promise.all([
+    readGaitRange([d.stepsPerTenSec, d.step_freq_json, d.stepFreqJson, obs?.step_freq_json], row => {
+      const start = number(row.beginTime), end = number(row.endTime), steps = number(row.stepsNum);
+      if (!Number.isSafeInteger(start) || start < 0 || end - start !== 10000) return null;
+      if (start >= 1e12) {
+        if (start < runStart || end > lastMs) return null;
+      } else if (durationMs > 0 && end > durationMs) return null;
+      return Number.isSafeInteger(steps) ? steps * 6 : null;
+    }),
+    readGaitRange([d.laps, d.laps_json, d.lapsJson, obs?.laps_json], lap => {
+      if (lap.isFullLap != null && lap.isFullLap !== true) return null;
+      const meters = number(lap.distance);
+      if (lap.distance == null ? lap.isFullLap !== true : meters !== 1000) return null;
+      const stride = number(lap.avgStride);
+      if (stride > 0) return stride;
+      const steps = number(lap.step);
+      return Number.isSafeInteger(steps) && steps > 0 ? meters * 100 / steps : null;
+    })
+  ]);
+  return {cadence, stride};
 }
 
 /// 把毫秒戳按给定时区偏移格成 YYYYMMDDHH，用来拼 objectKey。
@@ -2286,11 +2454,13 @@ async function obsTrack(rrid, detail) {
   // ⑤ 兜底目录
   if (uuid && st) cands.push('runData/' + (d.uid || '') + '/' + (d.sportType || 1) + '/' + Math.floor(st / 1000) + '_' + uuid + '.txt');
 
+  let samples;
   for (const key of cands) {
     try {
       const j = await api('/api/obs/fetch', { method: 'POST', body: JSON.stringify({ key }) });
       const obj = j.data ?? j;
-      if (!obj || !obj.run_data) continue;
+      if (!samples && (obj?.step_freq_json || obj?.laps_json)) samples = obj;
+      if (!obj?.run_data) continue;
       const wrap = JSON.parse(await ungzipB64(obj.run_data));
       const raw = wrap.allLocJson;
       const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -2303,14 +2473,14 @@ async function obsTrack(rrid, detail) {
       const pts = parseCoordArray(arr);
       if (pts.length > 1) {
         console.log('[obs] 命中 key:', key, '点数', pts.length);
-        return pts;
+        return {pts, samples:obj};
       }
     } catch (e) {
       // 404 就是没这个对象，继续试下一个
     }
   }
   console.warn('[obs] 全部候选 key 都没取到轨迹:', cands);
-  return null;
+  return {pts:[], samples};
 }
 
 /* ---------- 轨迹自动探测 ----------
@@ -2450,6 +2620,95 @@ function parseCoordArray(arr) {
     return out;
   }
   return [];
+}
+
+;
+// features/records/gait
+// 全程均值。总步数缺失时才用平均步频和时长估算步长，单位为厘米/步。
+function gaitAverage(row) {
+  const seconds = num(row.totalTime ?? row.total_time ?? row.runTime);
+  const steps = num(row.totalSteps ?? row.total_steps ?? row.steps);
+  const reported = num(row.avgStepFreq ?? row.avg_step_freq ?? row.stepFreq);
+  const cadence = reported > 0 ? reported : seconds > 0 && steps > 0 ? steps * 60 / seconds : null;
+  // distanceKm 可能只保留两位小数，优先使用原始里程。
+  const distance = km(row, 'totalDis', 'totalDistance', 'total_distance', 'distance') || num(row.distanceKm);
+  const count = steps > 0 ? steps : cadence && seconds > 0 ? cadence * seconds / 60 : 0;
+  const stride = distance > 0 && count > 0 ? distance * 100000 / count : null;
+  const secondsPerKm = distance > 0 && seconds > 0 ? seconds / distance : null;
+  return {cadence, stride, secondsPerKm, estimated: stride != null && steps <= 0};
+}
+
+// 只保留当前列表对象对应的数字。刷新记录或换账号后，即使 rrid 相同也不会复用。
+const gaitDetails = new WeakMap();
+function rememberGaitDetail(row, detail, ranges) {
+  gaitDetails.set(row, {average: gaitAverage({...row, ...detail}), ranges});
+}
+
+function gaitQuantile(values, p) {
+  values.sort((a,b) => a-b);
+  const pos = (values.length-1)*p;
+  const lo = Math.floor(pos);
+  return values[lo] + (values[Math.ceil(pos)]-values[lo])*(pos-lo);
+}
+
+function estimateGaitRange(samples, metric) {
+  // 每次跑步等权，避免里程长的记录或某一段的极端值决定上下限。
+  const segments = samples.map(s => s.ranges?.[metric]).filter(r => r?.count >= 2);
+  if (segments.length >= 3) {
+    return {
+      kind:'segments', count:segments.length,
+      min:gaitQuantile(segments.map(s => s.min), 0.5),
+      max:gaitQuantile(segments.map(s => s.max), 0.5)
+    };
+  }
+  // 列表只有全程均值。至少 5 条时四分位数才不依赖最小、最大那两条。
+  const means = samples.map(s => s.average[metric]).filter(v => v > 0 && Number.isFinite(v));
+  if (means.length < 5) return null;
+  return {
+    kind:'averages', count:means.length,
+    min:gaitQuantile(means, 0.25), max:gaitQuantile(means, 0.75)
+  };
+}
+
+function gaitReference(rows, secondsPerKm, sportType, sourceId) {
+  const samples = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const id = String(row.rrid ?? row.id ?? row.recordId ?? '');
+    if (id && (id === String(sourceId) || seen.has(id))) continue;
+    // 记录列表默认查询记分跑。只比较同跑法、每公里用时相差不超过 15% 的记录。
+    if (num(row.sportType ?? row.sport_type ?? 1) !== sportType) continue;
+    const sample = gaitDetails.get(row) ?? {average:gaitAverage(row)};
+    const pace = sample.average.secondsPerKm;
+    if (!(pace > 0 && secondsPerKm > 0) || Math.abs(pace - secondsPerKm) > secondsPerKm * 0.15) continue;
+    if (!sample.average.cadence && !sample.average.stride && !sample.ranges?.cadence && !sample.ranges?.stride) continue;
+    samples.push(sample);
+    if (id) seen.add(id);
+  }
+  return {cadence:estimateGaitRange(samples,'cadence'), stride:estimateGaitRange(samples,'stride')};
+}
+
+function gaitRangeValue(range, digits = 1) {
+  if (!Number.isFinite(range?.min) || !Number.isFinite(range?.max) || range.max < range.min) return '';
+  const [lo, hi] = [range.min, range.max].map(v => Number(v.toFixed(digits)));
+  return lo === hi ? String(lo) : `${lo}～${hi}`;
+}
+
+function gaitPreviewHtml(rows, secondsPerKm, sportType, sourceId) {
+  const ref = gaitReference(rows, secondsPerKm, sportType, sourceId);
+  if (!ref.cadence && !ref.stride) return '';
+  const line = (range, name, interval, unit) => {
+    if (!range) return '';
+    const label = range.kind === 'segments' ? interval + name + '范围' : '平均' + name + '参考';
+    return `<div class="kv"><span>${label} · ${range.count} 次</span><b>${gaitRangeValue(range)} ${unit}</b></div>`;
+  };
+  const kinds = [ref.cadence?.kind, ref.stride?.kind];
+  const notes = ['仅比较跑法相同、配速相差 15% 以内的记录，不参与本次模拟。'];
+  if (kinds.includes('segments')) notes.push('范围两端分别取各次分段最低值、最高值的中位数。');
+  if (kinds.includes('averages')) notes.push('平均值参考取各次均值的中间 50%。');
+  return '<details><summary>历史参考</summary>'
+    + line(ref.cadence,'步频','10 秒','步/分') + line(ref.stride,'步长','整公里','厘米/步')
+    + `<div class="note">${notes.join('')}</div></details>`;
 }
 
 ;
@@ -2636,8 +2895,7 @@ function rankHistoryVenues(fences,path) {
 /* ---------- 复用历史路线 ----------
  * 选中的历史轨迹存在 histRoute 里：切换路线模式、重新查记录都不会清掉它，
  * 只有点「清除路线」才丢。它同时写进 localStorage，刷新页面也还在。
- * 历史模式下「真实提交」把这条轨迹作为 customPath 提交（GCJ-02，后端转 BD-09，
- * 与 OBS 轨迹的坐标口径一致）。 */
+ * 生成预览时把历史路线作为 customPath 传给后端，单次提交沿用预览的完整轨迹。 */
 const HIST_KEY = 'pf.histRoute';
 const SAVED_KEY = 'pf.savedRoutes';
 let histRoute = cleanHistoryRoute(readStore(HIST_KEY, null));
@@ -2665,7 +2923,7 @@ function setHistRoute(route) {
   renderHistInfo();
 }
 
-/* 实际提交给后端的 mode：历史路线勾了「操场绕圈」时按操场提交，后端用这条轨迹生成环。 */
+/* 生成轨迹的 mode：历史路线勾选「操场绕圈」时按操场规划。 */
 function submitMode() {
   const m = $('rMode').value;
   return m === 'history' && $('histLap') && $('histLap').checked ? 'stadium' : m;
@@ -3034,9 +3292,17 @@ function clearHistoryPointSummary() {
   $('histPoints').hidden = true;
   $('histPoints').textContent = '';
 }
-function resetRouteLayers() {
+function supersedeRouteRequest() {
+  discardPreview();
   cancelHistoryQuery();
   ++routeRevision;
+  if ($('planBtn').disabled) busy($('planBtn'), false);
+  $('histQuery').disabled = false;
+  $('llFetch').disabled = false;
+  $('llFetch').textContent = '查围栏/点位';
+}
+function resetRouteLayers() {
+  supersedeRouteRequest();
   stopReplay();
   stopOtherMapModes();
   clearTimeout(locSyncTimer);
@@ -3047,10 +3313,6 @@ function resetRouteLayers() {
   $('histNameBox').hidden = true;
   clearHistoryPointSummary();
   $('histMapStatus').hidden = true;
-  if ($('planBtn').disabled) busy($('planBtn'), false);
-  $('histQuery').disabled = false;
-  $('llFetch').disabled = false;
-  $('llFetch').textContent = '查围栏/点位';
   setOut('');
 }
 
@@ -3114,8 +3376,10 @@ function beginRouteRequest() {
   if (historyMode()) {
     resetRouteLayers();
     drawHistoryPath();
-    $('llInfo').textContent = '';
+  } else {
+    supersedeRouteRequest();
   }
+  $('llInfo').textContent = '';
   return routeRevision;
 }
 

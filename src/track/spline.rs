@@ -607,14 +607,6 @@ mod tests {
             cps,
             startup_dist_ratio,
         );
-        super::super::compress_startup_with_ratio(
-            &mut pts,
-            start_ms,
-            total_sec,
-            Some(7.68),
-            cps,
-            startup_dist_ratio,
-        );
         super::super::align_samples_to_checkpoints(&mut pts, cps);
         let snap = super::super::snap_checkpoints(&mut pts, cps);
         let pinned: Vec<usize> = snap
@@ -1048,23 +1040,7 @@ mod tests {
 
     /// 上报层的首过序必须在**每个距离**上都等于点位数组序。
     ///
-    /// 扫 5 个距离 × 24 个种子，**起步里程预算用真机同款的 1.1%**
-    /// （显式传 [`REAL_DEVICE_STARTUP_DIST_RATIO`，不靠全局配置 ——
-    /// 靠全局配置的话，改默认值就能让这条门禁静默失效）。
-    ///
-    /// 这条曾经长期过不去，根因查了两轮：
-    ///
-    /// 1. **第一轮猜错了**：以为是「路径在发夹处自折、两支挨得近，采样点
-    ///    提前落进打卡点的 10m 邻域」。实测**否掉了**：多圈轨迹上每个打卡点
-    ///    本来就有 4~5 支（每圈一支），跟自折无关。
-    /// 2. **真因是起步压缩把窗口里的打卡点压扁了**：某校 5 个打卡点有 4 个
-    ///    落在起步窗口内，压缩把整个窗口压到预算里 ⇒ 相邻打卡点只剩 5.5m
-    ///    < 服务端 10m 半径 ⇒ 两次「首次经过」撞成同一下标 ⇒ 次序乱。
-    ///
-    /// 修法在几何层：把里程预算挪到**采样阶段**的弧长分配里
-    /// （`track::apply_startup_budget`）—— 压缩之前窗口就已经是预算内，
-    /// 窗口里没有打卡点被撑开的位置 ⇒ 压缩退化成恒等 + 锚定。
-    /// 于是 1.1%（真机同款）下 5 个距离 × 24 seed 全过。
+    /// 扫描 5 个距离和 24 个种子，起步里程偏好与实际采样保持一致。
     #[test]
     fn reported_first_pass_order_holds_at_other_distances() {
         let broken = reported_first_pass_broken(

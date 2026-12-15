@@ -10,6 +10,60 @@ async function ungzipB64(b64) {
   return await new Response(out).text();
 }
 
+// 详情可能直接带数组或 JSON 字符串。OBS 把步频和分圈各自压成 gzip + base64。
+// 每项只用第一份可用数据，避免同一时段重复计数。损坏的列不影响轨迹或其他列。
+async function readGaitRange(sources, measure) {
+  for (let rows of sources) {
+    if (typeof rows === 'string' && rows.trim()) {
+      try {
+        rows = JSON.parse(rows.trimStart().startsWith('[') ? rows : await ungzipB64(rows));
+      } catch { continue; }
+    }
+    if (!Array.isArray(rows)) continue;
+    let min = Infinity, max = 0, count = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const value = measure(row);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+      count++;
+    }
+    if (count) return {min, max, count};
+  }
+  return null;
+}
+
+async function detailGaitRanges(d, obs) {
+  const number = v => typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN;
+  // 末段可能按 10 秒补齐时间戳。分清相对毫秒与绝对时间，排除越过终点的窗口。
+  const timestamp = v => v >= 1e12 ? v : v >= 1e9 ? v * 1000 : NaN;
+  const runStart = timestamp(number(d.startTime ?? d.start_time));
+  const runStop = timestamp(number(d.stopTime ?? d.stop_time));
+  const durationMs = number(d.totalTime ?? d.total_time) * 1000;
+  const lastMs = runStop || (durationMs > 0 ? runStart + durationMs : NaN);
+  const [cadence, stride] = await Promise.all([
+    readGaitRange([d.stepsPerTenSec, d.step_freq_json, d.stepFreqJson, obs?.step_freq_json], row => {
+      const start = number(row.beginTime), end = number(row.endTime), steps = number(row.stepsNum);
+      if (!Number.isSafeInteger(start) || start < 0 || end - start !== 10000) return null;
+      if (start >= 1e12) {
+        if (start < runStart || end > lastMs) return null;
+      } else if (durationMs > 0 && end > durationMs) return null;
+      return Number.isSafeInteger(steps) ? steps * 6 : null;
+    }),
+    readGaitRange([d.laps, d.laps_json, d.lapsJson, obs?.laps_json], lap => {
+      if (lap.isFullLap != null && lap.isFullLap !== true) return null;
+      const meters = number(lap.distance);
+      if (lap.distance == null ? lap.isFullLap !== true : meters !== 1000) return null;
+      const stride = number(lap.avgStride);
+      if (stride > 0) return stride;
+      const steps = number(lap.step);
+      return Number.isSafeInteger(steps) && steps > 0 ? meters * 100 / steps : null;
+    })
+  ]);
+  return {cadence, stride};
+}
+
 /// 把毫秒戳按给定时区偏移格成 YYYYMMDDHH，用来拼 objectKey。
 function stampHour(ms, offSec) {
   const d = new Date(ms + offSec * 1000);
@@ -44,11 +98,13 @@ async function obsTrack(rrid, detail) {
   // ⑤ 兜底目录
   if (uuid && st) cands.push('runData/' + (d.uid || '') + '/' + (d.sportType || 1) + '/' + Math.floor(st / 1000) + '_' + uuid + '.txt');
 
+  let samples;
   for (const key of cands) {
     try {
       const j = await api('/api/obs/fetch', { method: 'POST', body: JSON.stringify({ key }) });
       const obj = j.data ?? j;
-      if (!obj || !obj.run_data) continue;
+      if (!samples && (obj?.step_freq_json || obj?.laps_json)) samples = obj;
+      if (!obj?.run_data) continue;
       const wrap = JSON.parse(await ungzipB64(obj.run_data));
       const raw = wrap.allLocJson;
       const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -61,14 +117,14 @@ async function obsTrack(rrid, detail) {
       const pts = parseCoordArray(arr);
       if (pts.length > 1) {
         console.log('[obs] 命中 key:', key, '点数', pts.length);
-        return pts;
+        return {pts, samples:obj};
       }
     } catch (e) {
       // 404 就是没这个对象，继续试下一个
     }
   }
   console.warn('[obs] 全部候选 key 都没取到轨迹:', cands);
-  return null;
+  return {pts:[], samples};
 }
 
 /* ---------- 轨迹自动探测 ----------

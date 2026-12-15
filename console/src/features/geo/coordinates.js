@@ -289,6 +289,7 @@ function initLoc() {
   $('endPick').onclick = () => setEndPickMode(!endPickMode);
   $('endClear').onclick = () => {
     if (followingHistory()) return changeHistoryPoint('end',null);
+    previewInputsChanged();
     $('endLat').value = '';
     $('endLng').value = '';
     drawEndMarker();
@@ -327,6 +328,7 @@ function initLoc() {
       return;
     }
     if (endPickMode) {
+      previewInputsChanged();
       const ll = ev.latlng;
       $('endLat').value = ll.lat.toFixed(6);
       $('endLng').value = ll.lng.toFixed(6);

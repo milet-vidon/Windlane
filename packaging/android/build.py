@@ -23,7 +23,7 @@ ROOT = HERE.parents[1]
 MIN_API = '26'
 TARGET_API = '35'
 # Keep increasing this independently of the public version (1.0.2 used 10002).
-VERSION_CODE = '10004'
+VERSION_CODE = '10005'
 ABIS = {
     'arm64-v8a': 'aarch64-linux-android',
     'x86_64': 'x86_64-linux-android',

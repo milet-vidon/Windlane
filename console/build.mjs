@@ -15,7 +15,7 @@ const scripts = [
   'features/geo/layers', 'features/preferences/network', 'features/preferences/device',
   'features/identity/accounts','features/session/schedule','features/identity/actions',
   'features/geo/map', 'features/geo/coordinates', 'features/geo/drawing',
-  'features/geo/exclusions', 'features/records/timeline', 'features/records/trace',
+  'features/geo/exclusions', 'features/records/timeline', 'features/records/trace', 'features/records/gait',
   'features/geo/route-shape', 'features/records/library', 'features/records/route-venue', 'features/records/route-focus',
    'features/geo/toolbar', 'features/workspace','features/records/overview','features/quick-find','features/planner','features/identity/boot'
 ];

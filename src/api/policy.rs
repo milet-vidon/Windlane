@@ -736,6 +736,7 @@ mod tests {
         let mut c = crate::track::Check {
             points: &pts,
             sim: &crate::track::SimResult {
+                motion: Vec::new(),
                 speeds: vec![],
                 cadences: vec![],
                 strides: vec![],

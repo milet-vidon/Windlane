@@ -1,8 +1,4 @@
-//! `/api/plan`、`/api/run`、`/api/accounts/batch` 共用的规划参数。
-//!
-//! 三个接口的字段是同一套（批量刷只是多几个控制字段），所以共用 [`PlanForm`]；
-//! 默认值、坐标口径、海拔区间这些「业务解释」写成方法，处理器里不再各自
-//! `unwrap_or`。
+//! `/api/plan` 和 `/api/accounts/batch` 共用的规划参数。单次提交只引用已生成的预览。
 
 use serde::Deserialize;
 use serde_json::Value;

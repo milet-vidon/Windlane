@@ -44,9 +44,10 @@
 //! - `Info`：仅提示（数据看起来不太自然，但合规）
 
 use super::TrackPoint;
-use super::biomech::gait;
+use super::biomech::{gait, gait_with_preference};
 use super::geo::distance;
 use super::simulate::{SimParams, SimResult};
+use run_metrics::{CADENCE_SPM, STEP_CM};
 
 /// 问题等级。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -400,13 +401,7 @@ fn check_buckets(c: &Check, issues: &mut Vec<Issue>) {
             format!("步数分桶和 {step_sum} ≠ totalSteps {}", c.total_steps),
         ));
     }
-    // 空桶：**连续多个** 10 秒完全没位移，服务端才会判定为静止。
-    //
-    // 早先的写法是 `filter(<0.5).count()`，单个空桶就报警——真机 114 点里
-    // 本来就有十几处零位移（起步窗口 + 中途站着看手机），对着真机数据跑这个
-    // 检查也会一路响，属于自己吓自己。何况中途停顿点是有意注入的：它把
-    // App 配速图的纵轴撑开，作用恰恰是「像真机」。注释写着「连续多个」，
-    // 代码就该按连续算。
+    // 按连续的静止时间段提示，孤立的暂停不计。
     let mut run = 0usize;
     let mut worst = 0usize;
     for b in &c.sim.speed_buckets {
@@ -424,29 +419,14 @@ fn check_buckets(c: &Check, issues: &mut Vec<Issue>) {
         ));
     }
 
-    // 分桶自相关过低的提示（白噪声特征）
-    let counts: Vec<f64> = c
-        .sim
-        .step_buckets
-        .iter()
-        .map(|b| f64::from(b.steps_num))
-        .collect();
-    if counts.len() >= 8 {
-        let mean = counts.iter().sum::<f64>() / counts.len() as f64;
-        let den: f64 = counts.iter().map(|x| (x - mean).powi(2)).sum();
-        if den > 1e-9 {
-            let num: f64 = counts
-                .windows(2)
-                .map(|w| (w[0] - mean) * (w[1] - mean))
-                .sum();
-            let ac = num / den;
-            if ac < 0.1 {
-                issues.push(Issue::info(
-                    "BUCKET_AC_LOW",
-                    format!("步数一阶自相关 {ac:.3} 偏低，序列接近白噪声"),
-                ));
-            }
-        }
+    if c.sim.step_buckets.len() >= 8
+        && let Some(ac) = c.sim.step_autocorrelation()
+        && ac < 0.1
+    {
+        issues.push(Issue::info(
+            "BUCKET_AC_LOW",
+            format!("分桶步频一阶自相关 {ac:.3} 偏低"),
+        ));
     }
 }
 
@@ -633,37 +613,59 @@ fn check_physics(c: &Check, issues: &mut Vec<Issue>) {
         }
     }
 
-    // 步态自洽：用报告的步数反跑步态，看是否与速度对得上
-    let g = gait(avg_v, 0.0);
-    let implied = f64::from(c.total_steps) * 60.0 / c.total_time_sec.max(1) as f64;
-    if (implied - g.cadence).abs() > 25.0 {
+    check_gait(c, issues);
+}
+
+/// 步态模型约束仅用于提示。真实策略仍按上面的全程时长和分桶检查。
+fn check_gait(c: &Check, issues: &mut Vec<Issue>) {
+    // 生成器跳过无位移区间。用相同运动时长比较步频，避免暂停拉低全程均值。
+    let paused_ms: i64 = c
+        .points
+        .windows(2)
+        .filter(|w| distance((w[0].lat, w[0].lon), (w[1].lat, w[1].lon)) == 0.0)
+        .map(|w| (w[1].time_ms - w[0].time_ms).max(0))
+        .sum();
+    let moving_s = c.total_time_sec as f64 - paused_ms as f64 / 1000.0;
+    if moving_s <= 0.0 {
+        return;
+    }
+    let distance_m = c.total_distance_m as f64;
+    let speed = distance_m / moving_s;
+    let steps = f64::from(c.total_steps);
+    let cadence = steps * 60.0 / moving_s;
+    let reference = c.params.target_steps.filter(|&n| n > 0).map_or_else(
+        || gait(speed, 0.0),
+        |n| gait_with_preference(speed, f64::from(n) * 60.0 / moving_s),
+    );
+    // 整步与整米的四舍五入各允许半个单位误差。
+    let rounding_spm = 30.0 / moving_s;
+    if cadence < CADENCE_SPM.min - rounding_spm
+        || cadence > CADENCE_SPM.max + rounding_spm
+        || (cadence - reference.cadence).abs() > 25.0 + rounding_spm
+    {
         issues.push(Issue::warn(
             "GAIT_MISMATCH",
             format!(
-                "步频 {implied:.0} 与该速度下的典型步频 {:.0} 差 {:.0} 步",
-                g.cadence,
-                (implied - g.cadence).abs()
+                "运动时步频 {cadence:.1} 步/分，模型参考值 {:.1} 步/分，范围 {}～{} 步/分",
+                reference.cadence, CADENCE_SPM.min, CADENCE_SPM.max
             ),
         ));
     }
 
-    // 步幅
-    //
-    // 上界从 1.8 收到 1.03。原来的 1.8 宽到没有意义：真人步幅根本到不了
-    // 1.8 m，实测被服务端判「运动数据有问题」的记录步幅是 1.06~1.09，
-    // 而同账号被判干净的记录是 0.91~1.01 —— 中间是空的。
-    //
-    // **只提示不拦**：这个区间是「某账号 11 条记录」的统计，不是协议规则，
-    // 拦了等于拿统计当判据。真正的拦截交给提交方（脚本/自动化）决定。
-    let stride = if implied > 0.0 {
-        avg_v * 60.0 / implied
-    } else {
-        0.0
-    };
-    if !(0.4..=1.03).contains(&stride) {
+    if steps <= 0.0 {
+        return;
+    }
+    if (distance_m + 0.5) * 100.0 < (steps - 0.5) * STEP_CM.min
+        || (distance_m - 0.5) * 100.0 > (steps + 0.5) * STEP_CM.max
+    {
         issues.push(Issue::warn(
             "STRIDE_OUT",
-            format!("推算步幅 {stride:.2}m 超出常见范围"),
+            format!(
+                "按路线实际里程推算的步长为 {:.1} 厘米/步，超出模型范围 {}～{} 厘米/步",
+                distance_m * 100.0 / steps,
+                STEP_CM.min,
+                STEP_CM.max
+            ),
         ));
     }
 }
@@ -767,31 +769,59 @@ mod tests {
     #[test]
     fn missing_step_range_falls_back_to_server_bounds() {
         let (base, sim, sp) = sample();
-        let start = base[0].time_ms;
-        // 步频 70：在服务端 60~250 内，在旧的 (100,230) 外
-        let sim70 = SimResult {
-            avg_cadence: 70.0,
-            ..sim.clone()
-        };
-        let c = Check {
-            points: &base,
-            sim: &sim70,
-            params: &sp,
-            checkpoints: &[],
-            total_distance_m: 2000,
-            total_time_sec: 720,
-            total_steps: 2300,
-            start_time_ms: start,
-            stop_time_ms: start + 720_000,
-            pace_range: None,
-            step_range: None,
-            expected_interval_sec: None,
-        };
-        let txt = inspect_at(&c, None).lines().join("\n");
+        let mut c = check(&base, &sim, &sp, &[]);
+        c.total_steps = 70 * 12;
+        let mut issues = Vec::new();
+        check_physics(&c, &mut issues);
+        assert!(!issues.iter().any(|i| i.code == "CADENCE_OUT"));
         assert!(
-            !txt.contains("CADENCE"),
-            "步频 70 在服务端口径内，不该被拦：{txt}"
+            issues
+                .iter()
+                .any(|i| i.code == "GAIT_MISMATCH" && i.level == Level::Warn)
         );
+        c.step_range = Some((100, 230));
+        check_physics(&c, &mut issues);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "CADENCE_OUT" && i.level == Level::Fatal)
+        );
+    }
+
+    #[test]
+    fn gait_check_respects_step_length_limits_and_step_preferences() {
+        let (pts, sim, mut sp) = sample();
+        for (distance_m, steps, outside) in [
+            (936, 1440, false), // 1.3 m/s，120 步/分，65 厘米/步
+            (935, 1440, true),
+            (2160, 1200, false), // 3 m/s，100 步/分，180 厘米/步
+            (2162, 1200, true),
+        ] {
+            sp.target_steps = Some(steps);
+            let mut c = check(&pts, &sim, &sp, &[]);
+            c.total_distance_m = distance_m;
+            c.total_steps = steps;
+            let mut issues = Vec::new();
+            check_gait(&c, &mut issues);
+            assert_eq!(issues.iter().any(|i| i.code == "STRIDE_OUT"), outside);
+            assert!(!issues.iter().any(|i| i.code == "GAIT_MISMATCH"));
+        }
+    }
+
+    #[test]
+    fn gait_check_excludes_pauses() {
+        let (mut pts, sim, mut sp) = sample();
+        sp.target_steps = None;
+        pts.truncate(3);
+        pts[1] = pts[0];
+        pts[1].time_ms += 360_000;
+        pts[2].time_ms = pts[0].time_ms + 720_000;
+        let mut c = check(&pts, &sim, &sp, &[]);
+        c.total_distance_m = 468;
+        c.total_steps = 720;
+        let mut issues = Vec::new();
+        check_gait(&c, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     /// 逐点 / 桶级配速越界要各出一条提示（服务端可能按点或桶判，不按平均）。
@@ -809,7 +839,7 @@ mod tests {
             checkpoints: &[],
             total_distance_m: 2000,
             total_time_sec: 720,
-            total_steps: 2300,
+            total_steps: sim.total_steps,
             start_time_ms: start,
             stop_time_ms: start + 720_000,
             pace_range: pace,
@@ -852,7 +882,7 @@ mod tests {
             checkpoints: &[],
             total_distance_m: sim.actual_length_m.round() as i64,
             total_time_sec: 720,
-            total_steps: 2300,
+            total_steps: sim.total_steps,
             start_time_ms: start,
             stop_time_ms: start + 720_000,
             pace_range: None,
@@ -905,7 +935,7 @@ mod tests {
             checkpoints: &[],
             total_distance_m: sim.actual_length_m.round() as i64,
             total_time_sec: 720,
-            total_steps: 2300,
+            total_steps: sim.total_steps,
             start_time_ms: start,
             stop_time_ms: start + 720_000,
             pace_range: None,
@@ -976,7 +1006,7 @@ mod tests {
             // 两者本来就该相等（flow 里报文直接用 real_len）。
             total_distance_m: sim.actual_length_m.round() as i64,
             total_time_sec: 720,
-            total_steps: 2300,
+            total_steps: sim.total_steps,
             start_time_ms: 1_730_000_000_000,
             stop_time_ms: 1_730_000_720_000,
             pace_range: None,

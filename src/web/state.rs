@@ -22,6 +22,7 @@
 //! 控制台进程态：账号簿、每个账号的 `Client`、会话归属与设备作用域。
 
 use crate::api::client::{Client, DeviceProfile};
+use crate::api::flow::{RunOutcome, RunParams};
 use crate::api::login::UserProfile;
 use crate::api::{accounts, session};
 use crate::error::{Error, ErrorKind};
@@ -30,6 +31,14 @@ use std::sync::{Arc, Mutex};
 
 pub(super) type Shared = Arc<Mutex<State>>;
 
+/// 只保留最近一次在线预览。规划中先占用编号，旧请求即使较晚完成也无法覆盖它。
+struct Preview {
+    id: String,
+    account_id: String,
+    uid: String,
+    ready: Option<(RunParams, RunOutcome)>,
+}
+
 pub(super) struct State {
     /// 账号库（落盘）。
     pub(super) book: crate::api::accounts::Book,
@@ -37,6 +46,7 @@ pub(super) struct State {
     pub(super) clients: std::collections::HashMap<String, Client>,
     /// 当前选中的账号 id。
     pub(super) current: Option<String>,
+    preview: Option<Preview>,
 }
 
 pub(super) enum AccountSessionAction {
@@ -70,6 +80,7 @@ impl State {
             book,
             clients,
             current,
+            preview: None,
         }
     }
 
@@ -125,6 +136,88 @@ impl State {
         self.clients.get(id)
     }
 
+    /// 切换账号或重新登录都会结束原会话的预览，即使再次选中了相同账号。
+    pub(super) fn set_current(&mut self, id: Option<String>) {
+        self.preview = None;
+        self.current = id;
+    }
+
+    fn preview_session(&self) -> Option<(&accounts::Account, &Client)> {
+        let account = self.current_account()?;
+        let client = self.client()?;
+        (account.logged_in()
+            && client.creds.uid.as_deref() == Some(&account.uid)
+            && client.creds.token.as_deref() == Some(&account.token))
+        .then_some((account, client))
+    }
+
+    /// 在释放状态锁、发起规划请求前确定会话。离线预览没有可提交的编号。
+    pub(super) fn begin_preview(&mut self) -> Option<(String, Client)> {
+        self.preview = None;
+        let (account, client) = self.preview_session()?;
+        let client = client.clone();
+        let id = crate::api::client::uuid_v4();
+        self.preview = Some(Preview {
+            id: id.clone(),
+            account_id: account.id.clone(),
+            uid: account.uid.clone(),
+            ready: None,
+        });
+        Some((id, client))
+    }
+
+    fn preview_client(&self, id: &str) -> Option<&Client> {
+        let preview = self.preview.as_ref()?;
+        let (account, client) = self.preview_session()?;
+        (preview.id == id && preview.account_id == account.id && preview.uid == account.uid)
+            .then_some(client)
+    }
+
+    /// 只允许当前预览完成一次，保存后不可替换用户看到的结果。
+    pub(super) fn save_preview(
+        &mut self,
+        id: &str,
+        params: RunParams,
+        outcome: RunOutcome,
+    ) -> bool {
+        if self.preview_client(id).is_none() {
+            return false;
+        }
+        let Some(preview) = self.preview.as_mut() else {
+            return false;
+        };
+        if preview.ready.is_some() {
+            return false;
+        }
+        preview.ready = Some((params, outcome));
+        true
+    }
+
+    /// 在同一次加锁期间核对归属并移出预览，网络请求开始前即不可重复使用。
+    pub(super) fn take_preview(
+        &mut self,
+        id: &str,
+        expected_uid: Option<&str>,
+    ) -> Result<(String, Client, RunParams, RunOutcome), Error> {
+        // 兼容原有 expectUid，比较的是本地账号 id。
+        if expected_uid.is_some_and(|want| self.current.as_deref() != Some(want)) {
+            return Err(ErrorKind::client(
+                "当前账号与指定账号不一致，请核对账号并重新生成轨迹".into(),
+            ));
+        }
+        let invalid =
+            || ErrorKind::client("预览已失效或已使用，请确认登录账号并重新生成轨迹".into());
+        let client = self.preview_client(id).ok_or_else(invalid)?.clone();
+        let preview = self.preview.as_mut().ok_or_else(invalid)?;
+        let (params, outcome) = preview
+            .ready
+            .take()
+            .ok_or_else(|| ErrorKind::client("轨迹尚未生成成功，请重新生成轨迹".into()))?;
+        let owner = preview.account_id.clone();
+        self.preview = None;
+        Ok((owner, client, params, outcome))
+    }
+
     /// 用新登录结果更新一个账号。
     pub(super) fn apply_login(&mut self, id: &str, p: &UserProfile) {
         if let Some(a) = self.book.get_mut(id) {
@@ -139,7 +232,7 @@ impl State {
         }
         self.clients
             .insert(id.to_string(), make_client(&p.uid, &p.token, &p.unid));
-        self.current = Some(id.to_string());
+        self.set_current(Some(id.to_string()));
         let _ = crate::api::accounts::save(&self.book);
         // 同步写一份 session.json，让 CLI 也能直接用（原来只有 Web 有登录态，
         // CLI 永远报「未登录」）。
@@ -200,7 +293,7 @@ impl State {
         self.clients.remove(id);
         let was_current = self.current.as_deref() == Some(id);
         if was_current {
-            self.current = None;
+            self.set_current(None);
         }
         Ok(was_current)
     }
@@ -332,6 +425,7 @@ mod tests {
                 book: crate::api::accounts::Book::default(),
                 clients: std::collections::HashMap::new(),
                 current: None,
+                preview: None,
             }
         }
     }
@@ -373,6 +467,161 @@ mod tests {
             ..Default::default()
         };
         session::save_session_below(dir, &cached).unwrap();
+    }
+
+    fn preview_fixture() -> (TestDir, State) {
+        let (temp, mut state) = fixture("web-preview");
+        for account in &state.book.accounts {
+            let device = DeviceProfile::for_account_in(temp.home(), &account.id);
+            let client = Client::new(device).with_credentials(crate::api::client::Credentials {
+                uid: Some(account.uid.clone()),
+                token: Some(account.token.clone()),
+                unid: Some(account.unid.clone()),
+            });
+            state.clients.insert(account.id.clone(), client);
+        }
+        (temp, state)
+    }
+
+    // 只合成本地测试分段，预览的保存与消费不依赖联网规划。
+    fn sample_preview() -> (RunParams, RunOutcome) {
+        let params = RunParams {
+            distance_m: 25.0,
+            duration_sec: 10,
+            steps: Some(26),
+            start_at_ms: Some(1234),
+            ..Default::default()
+        };
+        let timed = [(0.0, 0.0, 1234), (25.0 / 111_320.0, 0.0, 11_234)];
+        let sim = crate::track::simulate(
+            &timed,
+            &crate::track::SimParams {
+                total_distance_m: params.distance_m,
+                total_sec: params.duration_sec,
+                start_ms: timed[0].2,
+                target_steps: params.steps,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let outcome = RunOutcome {
+            policy: crate::api::policy::PolicyInfo::default(),
+            fence: None,
+            points: crate::api::points::PointsContext::default(),
+            track_points: timed.len(),
+            actual_length_m: sim.actual_length_m,
+            total_steps: sim.total_steps,
+            avg_cadence: sim.avg_cadence,
+            report: crate::track::Report { issues: vec![] },
+            track: timed
+                .into_iter()
+                .map(|(lat, lon, time_ms)| crate::track::TrackPoint { lat, lon, time_ms })
+                .collect(),
+            sim,
+            start_ms: timed[0].2,
+            real_length_m: 25,
+            obs_keys: vec![],
+            submitted: false,
+            record_id: None,
+            submission_points: vec![
+                serde_json::json!({"totalTime":0}),
+                serde_json::json!({"totalTime":10}),
+            ],
+            fixed: vec![],
+            track_mode: "route",
+            stadium_fallback: false,
+        };
+        (params, outcome)
+    }
+
+    #[test]
+    fn only_newest_preview_can_finish_and_be_consumed_once() {
+        let (_temp, mut state) = preview_fixture();
+        let (old, _) = state.begin_preview().unwrap();
+        let (id, _) = state.begin_preview().unwrap();
+        assert_ne!(old, id);
+        assert!(state.take_preview(&id, None).is_err());
+        let (params, outcome) = sample_preview();
+        assert!(state.save_preview(&id, params.clone(), outcome.clone()));
+        assert!(!state.save_preview(&old, params.clone(), outcome.clone()));
+        assert!(!state.save_preview(&id, params.clone(), outcome.clone()));
+        assert!(state.take_preview(&old, None).is_err());
+        // expectUid 沿用本地 id，拒绝错误参数后，正确的编号仍然可以消费。
+        assert!(state.take_preview(&id, Some("uid-a")).is_err());
+        let (owner, client, saved, plan) = state.take_preview(&id, Some("first")).unwrap();
+        assert_eq!(owner, "first");
+        assert_eq!(client.creds.uid.as_deref(), Some("uid-a"));
+        assert_eq!(saved.steps, params.steps);
+        assert_eq!(saved.start_at_ms, Some(plan.start_ms));
+        assert_eq!(plan.track[1].time_ms, outcome.track[1].time_ms);
+        assert_eq!(plan.sim.speeds, outcome.sim.speeds);
+        assert_eq!(plan.submission_points, outcome.submission_points);
+        assert!(state.take_preview(&id, None).is_err());
+        assert!(!state.save_preview(&id, params, outcome));
+    }
+
+    #[test]
+    fn simultaneous_submissions_take_the_same_preview_only_once() {
+        let (_temp, mut state) = preview_fixture();
+        let (id, _) = state.begin_preview().unwrap();
+        let (params, outcome) = sample_preview();
+        assert!(state.save_preview(&id, params, outcome));
+        let shared = Arc::new(Mutex::new(state));
+        let take = || lock_state(&shared).take_preview(&id, None).is_ok();
+        std::thread::scope(|scope| {
+            let other = scope.spawn(take);
+            assert_ne!(take(), other.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn replacement_switch_and_relogin_invalidate_saved_and_pending_previews() {
+        let (_temp, mut state) = preview_fixture();
+        let (params, outcome) = sample_preview();
+        let (old, _) = state.begin_preview().unwrap();
+        assert!(state.save_preview(&old, params.clone(), outcome.clone()));
+        let (pending, _) = state.begin_preview().unwrap();
+        assert!(state.take_preview(&old, None).is_err());
+        state.set_current(Some("second".into()));
+        state.set_current(Some("first".into()));
+        assert!(!state.save_preview(&pending, params.clone(), outcome.clone()));
+
+        let (id, _) = state.begin_preview().unwrap();
+        assert!(state.save_preview(&id, params, outcome));
+        state.set_current(Some("first".into()));
+        assert!(state.take_preview(&id, None).is_err());
+    }
+
+    #[test]
+    fn preview_requires_a_matching_authenticated_client() {
+        let (_temp, mut state) = preview_fixture();
+        let (id, _) = state.begin_preview().unwrap();
+        let (params, outcome) = sample_preview();
+        assert!(state.save_preview(&id, params, outcome));
+        state.clients.get_mut("first").unwrap().creds.uid = Some("uid-b".into());
+        assert!(state.take_preview(&id, None).is_err());
+        assert!(state.begin_preview().is_none());
+        state.set_current(None);
+        assert!(state.begin_preview().is_none());
+    }
+
+    #[test]
+    fn ending_session_discards_only_the_owners_preview() {
+        for action in [AccountSessionAction::Logout, AccountSessionAction::Delete] {
+            let (temp, mut state) = preview_fixture();
+            let (id, _) = state.begin_preview().unwrap();
+            let (params, outcome) = sample_preview();
+            assert!(state.save_preview(&id, params, outcome));
+            state
+                .end_account_session(&temp.data(), "second", AccountSessionAction::Logout)
+                .unwrap();
+            assert!(state.preview.is_some());
+            state
+                .end_account_session(&temp.data(), "first", action)
+                .unwrap();
+            assert!(state.preview.is_none());
+            assert!(state.take_preview(&id, None).is_err());
+        }
     }
 
     #[test]

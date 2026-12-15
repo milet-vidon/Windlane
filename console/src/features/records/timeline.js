@@ -123,7 +123,7 @@ async function selectRec(r, el) {
   try {
     const d = await api('/api/record/' + rrid);
     if (generation !== detailGeneration) return;
-    let pts = findTrack(d);
+    let pts = findTrack(d), obs;
     // 服务端详情不带轨迹点（jsonFromObs=1 时 App 也去查手机本地库），
     // 但轨迹对象一直在 OBS 里：key 是 run_data/{rrid/1000000}/{rrid}.json。
     // 拉下来 → gzip 解压 → 取 run_data.allLocJson → 就能画线。
@@ -135,23 +135,27 @@ async function selectRec(r, el) {
     // 这里永远判不出「没点位」，OBS 兜底就再也走不到了。
     if (pts.length === 0) {
       $('detail').innerHTML = '<span class="spin"></span> 从 OBS 拉轨迹…';
-      const obs = await obsTrack(rrid, d);
+      obs = await obsTrack(rrid, d);
       if (generation !== detailGeneration) return;
-      if (obs && obs.length) pts = obs;
+      pts = obs.pts;
     }
+    const ranges = await detailGaitRanges(d, obs?.samples);
+    if (generation !== detailGeneration) return;
+    rememberGaitDetail(r, d, ranges);
+    const html = detailHtml(d, pts.length, ranges, r);
     if (pts.length > 1) {
       const line = L.polyline(pts, { color: '#316ee5', weight: 5, opacity: .9 }).addTo(layer);
       L.circleMarker(pts[0], { radius: 6, color: '#ff9200', fillOpacity: 1 }).addTo(layer);
       L.circleMarker(pts[pts.length - 1], { radius: 6, color: '#f85149', fillOpacity: 1 }).addTo(layer);
       if (!historyOwnsMap()) fitRegion(line.getBounds(), 24);
       map.invalidateSize();
-      $('detail').innerHTML = detailHtml(d, pts.length);
+      $('detail').innerHTML = html;
       addUseRouteButton(pts, rrid, d);
     } else {
       // 画不出线时**不要移动地图**。这里原来 setView 到成都 (30.5,104.0)，
       // 一个东北某平原校区的记录点进去，地图直接跳到四川，比不画线更迷惑。
       // 保持当前视图即可，用户自己知道这条记录在哪跑的。
-      $('detail').innerHTML = detailHtml(d, pts.length) +
+      $('detail').innerHTML = html +
         (pts.length === 1
           ? '<div style="margin-top:8px;color:var(--dim)">这条记录只有 1 个有效点位，连不成线。' +
             '（按「有有效点位就不去 OBS」的规则，这里不再兜底。）</div>'
@@ -165,14 +169,21 @@ async function selectRec(r, el) {
   }
 }
 
-function detailHtml(d, n) {
+function gaitRangeText(range, unit, sample) {
+  if (!range) return '—';
+  const value = n => Number(n.toFixed(1));
+  const limits = range.count === 1 ? value(range.min) : `最低 ${value(range.min)}，最高 ${value(range.max)}`;
+  return `${limits} ${unit}（${range.count} ${sample}）`;
+}
+
+function detailHtml(d, n, ranges = {}, row = {}) {
   const g = (k, alt) => d[k] ?? alt;
   const dist = km(d, 'totalDistance', 'totalDis', 'total_distance');
   const vdist = km(d, 'validDistance', 'validDis', 'valid_distance');
   const secs = int(g('totalTime', g('total_time')));
   const vsecs = int(g('validTime', g('valid_time')));
   const cal = int(g('calorie'));
-  const freq = int(g('avgStepFreq', g('avg_step_freq', g('stepFreq'))));
+  const {cadence, stride, estimated} = gaitAverage({...row, ...d});
   const reason = g('unCompleteReason', g('uncomplete_reason'));
   // reasonList 是逐条规则的判定：complete=false 的那几条就是没达标的原因
   const reasons = Array.isArray(d.reasonList)
@@ -187,7 +198,10 @@ function detailHtml(d, n) {
     ['总时长', fmtDur(secs)],
     ['有效时长', fmtDur(vsecs)],
     ['配速', pace(dist, secs)],
-    ['步频', freq ? freq + ' 步/分' : '—'],
+    ['全程平均步频', cadence ? cadence.toFixed(1) + ' 步/分' : '—'],
+    ['10 秒步频', gaitRangeText(ranges.cadence, '步/分', '个有步数的完整时段')],
+    ['全程平均步长', stride ? stride.toFixed(1) + ' 厘米/步' + (estimated ? '（估算）' : '') : '—'],
+    ['每公里平均步长', gaitRangeText(ranges.stride, '厘米/步', '个完整公里')],
     ['消耗', cal ? cal + ' 千卡' : '—'],
     ['轨迹点', n ? n + ' 个' : '无'],
   ];

@@ -147,7 +147,7 @@ fn fixed_point_legacy_loses_to_primary() {
 
 #[test]
 fn cad_coefficients_are_optional_and_validated() {
-    // 不设 = None（步态层用自己的内置默认 34.4 / 44.5，默认行为逐字节不变）。
+    // 不设 = None，生成器使用默认步频偏好。
     let cfg = load_from(None, &|_| None).unwrap();
     assert_eq!(cfg.run.cad_intercept, None);
     assert_eq!(cfg.run.cad_slope, None);

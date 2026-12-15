@@ -19,36 +19,11 @@
     reason = "这里就是数学公式，单字母是行内记号"
 )]
 
-//! 运动学速度剖面：OU 配速 + 弯道预判刹车。
-//!
-//! 与「逐点硬限速」的区别：真人不会在入弯瞬间才减速，而是在**进入弯道前**
-//! 就以有限制动减速度（约 1.5 m/s²）开始收速。这里对每个弧长点向后看
-//! `lookahead_m` 范围内的曲率限速，施加 `v_now² ≤ v_corner² + 2·b·d`
-//! 的可刹停约束，得到平滑且带预判的速度剖面。
-//!
-//! 为什么这比「随机抖动」强：服务端拿得到 `speedPerTenSec` 的全部数据，
-//! 只要统计一下每桶速度的分布就能区分两类轨迹——
-//!
-//! - 均匀随机数：相邻桶互相独立，自相关接近 0，像白噪声
-//! - OU 过程：带惯性地向目标回归，自相关显著（真人特征）
-//!
-//! 再加上弯道减速，直道快、弯道慢的节奏也会自然出现在数据里。
-//!
-//! 曲率由三点法现场计算，速度剖面基于 OU 过程。
+//! 将几何曲率和配速安排转换成运动目标，用 `run_metrics` 生成平滑的速度序列。
 
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
+use run_metrics::{GaitTarget, feasible_speed, generate};
 
 use super::geo::{M_PER_DEG_LAT, distance, m_per_deg_lng};
-
-/// 标准正态抽样（Box-Muller）。
-///
-/// 不引 `rand_distr`：它要额外拉依赖，而这里只需要一个标准正态。
-fn normal_sample(rng: &mut impl rand::RngExt) -> f64 {
-    let u1 = rng.random::<f64>().max(1e-12);
-    let u2 = rng.random::<f64>();
-    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
-}
 
 /// 运动学参数。
 #[derive(Clone, Copy, Debug)]
@@ -61,9 +36,9 @@ pub struct KinParams {
     pub lookahead_m: f64,
     /// 起步热身秒数：速度从 0.85× 匀加速爬到巡航。
     pub warmup_s: f64,
-    /// OU 回归速率 θ，数值越小惯性越长。
+    /// 旧版 OU 参数，保留用于源码兼容，新生成器不读取。
     pub theta: f64,
-    /// OU 噪声强度 σ（m/s/√s）。
+    /// 旧版噪声强度，保留用于源码兼容，新生成器不读取。
     pub sigma: f64,
     /// 终点冲刺：最后这一段距离（米）开始提速，0 表示不冲刺。
     ///
@@ -80,24 +55,6 @@ impl Default for KinParams {
             brake_max: 1.5,
             lookahead_m: 40.0,
             warmup_s: 20.0,
-            // θ / σ 这一对要**同时**满足两个真机统计量，只对上一个就会出洋相：
-            //
-            // 注意要拟合的是**主体**（跑起来的那 85 个点），不是含起步窗口
-            // 的全量：真机全量 sd 1.94 是被前 18 个 v=0 的点撑大的，主体
-            // （v≥1）只有 均值 3.88、sd 1.20、相邻差 0.79。
-            //
-            //   ① 主体离散度    σ²/(2θ) = 1.20²
-            //   ② 相邻跳变      σ·√5   = 0.79   →  σ = 0.353
-            //   → θ = σ²/(2·1.2²) = 0.0432，相关时间 1/θ ≈ 23 秒。
-            //
-            // 拿全量 sd 去拟合会得到一个宽一倍的 σ，主体被撑成「每 5 秒
-            // 大跳一次」，在配速图上就是密不透风的锯齿（真机是平缓漂移）。
-            //
-            // 早先是 θ=0.05 / σ=1.10：ΔtotalDis 的标准差确实对上了（9.41 vs
-            // 真机 9.44），但那是拿「每 5 秒大跳一次」换来的——相邻差 2.46 m/s，
-            // 是正常人的 3.2 倍，于是在 App 的配速图上表现为全程锯齿（5' 和
-            // 48' 之间来回跳），而真机是平缓漂移 + 偶发几个极慢点。
-            // 只对分布、不对时序，就是「数字对了但图不像人跑」。
             theta: 0.043,
             sigma: 0.353,
             kick_m: 150.0,
@@ -176,10 +133,11 @@ pub fn arc_and_curvature(points: &[(f64, f64)]) -> (Vec<f64>, Vec<f64>) {
 #[must_use]
 pub fn speed_limit_ahead(s_list: &[f64], k_list: &[f64], s0: f64, p: &KinParams) -> f64 {
     let mut v_max = f64::INFINITY;
-    for (i, &si) in s_list.iter().enumerate() {
+    let first = s_list.partition_point(|&s| s <= s0);
+    for (i, &si) in s_list.iter().enumerate().skip(first) {
         let d = si - s0;
-        if d <= 0.0 || d > p.lookahead_m {
-            continue;
+        if d > p.lookahead_m {
+            break;
         }
         let vc = turn_speed_limit(p.a_c_max, k_list[i].abs());
         if vc.is_finite() {
@@ -192,183 +150,103 @@ pub fn speed_limit_ahead(s_list: &[f64], k_list: &[f64], s0: f64, p: &KinParams)
     v_max
 }
 
-/// 生成速度序列：OU 均值回归 + 热身 ramp + 弯道预判限速 + 精确命中总里程。
-///
-/// 返回逐点速度（m/s），总里程精确等于 `dist_goal`。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the pace profile is a function of several independent physical
-    parameters; grouping them would hide which ones a caller sets"
-)]
+/// 由路线与时长生成分段速度（米/秒）。给定目标后结果确定，旧版的随机种子和
+/// 随机停顿参数只为调用兼容保留。目标里程不可行时，返回限速后的运动剖面。
+#[expect(clippy::too_many_arguments, reason = "保留原有速度剖面接口")]
 #[must_use]
 pub fn pace_profile(
     points: &[(f64, f64)],
     v0: f64,
     dts: &[f64],
     dist_goal: f64,
-    seed: u64,
+    _seed: u64,
     p: &KinParams,
     floor: f64,
     ceil: f64,
-    stall_gain: f64,
+    _stall_gain: f64,
 ) -> Vec<f64> {
-    let n = dts.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut rng = StdRng::seed_from_u64(seed);
-
-    // 生理上限：巡航速度的 2.2 倍。真机标定记录（3.03 m/s 均速）最快的点
-    // 6.21 m/s，2.2 倍对这个量级是无操作；但慢跑（12:00/km ≈ 1.39 m/s）
-    // 若还沿用规则上限 6.0，OU 噪声会把瞬时速度顶到 3~4 m/s——配速图上
-    // 一条 13 分/公里的线夹着几个 4 分多的尖刺，真机慢跑没有这种尖刺
-    // （issue #7 实测配速平稳，最快也就 10 分出头）。
-    let ceil = ceil.min(v0 * 2.2).max(floor + 0.1);
-
-    // σ 按目标区间自适应。
-    //
-    // `p.sigma` 是对着真机那条记录标出来的（主体 sd 1.20，换算成逐点 σ 0.353）。
-    // 但那条记录来自配速限制宽松的学校；碰上「5'00"~10'00"」这种窄规则，区间
-    // 跨度只有 1.66 m/s，σ 0.353 会让约一半的点顶到上限，App 配速图整片飘红。
-    //
-    // 取 `span/6`：±3σ 正好铺满区间。宽区间时 6.94/6 = 1.16 > 0.353，仍然用
-    // 真机标定值（不放大）；窄区间才收紧。这样「波动幅度像真人」和「别撞规则
-    // 边界」两个目标能同时照顾到。
-    let mut sigma = p.sigma.min((ceil - floor) / 6.0).max(0.0);
-
-    // 慢速段 σ 按巡航速度的三次方缩。σ 0.353 的两个真机统计量（主体 sd
-    // 1.20 / 相邻跳 0.79）都对着 3.88 m/s 的巡航测的，相对离散度约 31%；
-    // 直接拿绝对量去算慢跑（1.39 m/s）等于给 86% 的相对抖动——配速图整条
-    // 锯齿，最快被顶出 4 分以内的尖刺（issue #7）。按 (v0/2)³ 缩，2.0 m/s
-    // 以上是无操作（标定区间逐字节不变），慢速段的相对离散度回到标定水平。
-    if v0 < 2.0 {
-        sigma *= (v0 / 2.0).powi(3).max(0.0);
-    }
-
-    // ① OU 均值回归 + 热身 ramp
-    let mut w = Vec::with_capacity(n);
-    let mut v = v0;
-    let mut t = 0.0f64;
-    for &dt in dts {
-        let warm = p.warmup_s.max(1.0);
-        let mu = if t < p.warmup_s {
-            v0 * (0.85 + 0.15 * (t / warm))
-        } else {
-            v0
-        };
-        v += p.theta * (mu - v) * dt + sigma * dt.sqrt() * normal_sample(&mut rng);
-        v = v.clamp(floor, ceil);
-        w.push(v);
-        t += dt;
-    }
-
-    // ①.5 终点冲刺
-    //
-    // 最后 kick_m 米线性提速到 (1 + kick_gain)×。真实跑者的收尾会明显快于
-    // 巡航，全程一个速度跑完是最容易识别出来的特征之一。
-    if p.kick_m > 0.0 && p.kick_gain > 0.0 {
-        let total: f64 = w.iter().zip(dts).map(|(x, dt)| x * dt).sum();
-        if total > p.kick_m * 2.0 {
-            let kick_start = total - p.kick_m;
-            let mut acc = 0.0f64;
-            for i in 0..w.len() {
-                let before = acc;
-                acc += w[i] * dts[i];
-                if acc > kick_start {
-                    // 进入冲刺区，按已跑比例线性抬升
-                    let prog = ((acc - kick_start) / p.kick_m).clamp(0.0, 1.0);
-                    let boost = 1.0 + p.kick_gain * prog;
-                    w[i] = (w[i] * boost).clamp(floor, ceil);
-                }
-                let _ = before;
-            }
-        }
-    }
-
-    // ② 弯道预判限速
-    let (s_list, k_list) = arc_and_curvature(points);
-    let mut caps = Vec::with_capacity(n);
-    for i in 0..n {
-        let cap = if i < s_list.len() {
-            speed_limit_ahead(&s_list, &k_list, s_list[i], p).clamp(floor, ceil)
-        } else {
-            ceil
-        };
-        w[i] = w[i].min(cap);
-        caps.push(cap);
-    }
-
-    // ③ 精确命中目标里程（尊重逐点 cap）
-    fit_capped(&mut w, dts, dist_goal, floor, &caps);
-
-    // ④ 中途停顿点——这一条决定 App 配速图长什么样
-    //
-    // 真机（`evidence/obs_real_20261002.json`）中途有一个 0.06 m/s 的点：
-    // 站着没动、或者 GPS 那几秒没更新。它对自己的里程毫无贡献，却把 App
-    // 配速图的纵轴撑到 300+ 分/公里——主体的正常波动（6' 上下晃 ±0.5'）
-    // 在这个量程里只占零点几个百分点，画出来就是一条平线，只在几处有深谷。
-    //
-    // 没有这个极值点，纵轴只到 20 几分，主体的波动就被放大成满屏锯齿，
-    // 看起来像「人没在稳定地跑」。所以停顿点不是装饰，是量程锚点。
-    //
-    // 位置随机、避开首尾各 5%（起步窗口和收尾冲刺本来就慢/快，再塞停顿
-    // 会连成一片），一次 1~2 个，与真机 114 点里那 1 个同量级。
-    if n >= 20 && stall_gain > 0.0 {
-        let stalls = if rng.random::<f64>() < 0.65 { 1 } else { 2 };
-        // 下界不能只按比例：`submit` 里起步窗口内的点 `v_mps` 被强制 0
-        // （真机前 18 点就是 0），停顿点落进去等于没停——配速写 0，不进极值，
-        // 纵轴照样撑不开。起步窗口约 20 点，所以下界至少 20。
-        let lo = (n / 20).max(20);
-        let hi = n.saturating_sub(10).max(lo + 1);
-        if hi > lo {
-            let mut stalled: Vec<usize> = Vec::new();
-            for _ in 0..stalls {
-                let idx = lo + (rng.random::<f64>() * (hi - lo) as f64) as usize;
-                if idx < w.len() && !stalled.contains(&idx) {
-                    // 真机那个点 0.06 m/s；取一个同样量级但不等于它的值
-                    w[idx] = (0.055 + rng.random::<f64>() * 0.05) * stall_gain;
-                    stalled.push(idx);
-                }
-            }
-            // 停顿点几乎不产生里程（0.06 m/s × 5s = 0.3m，正常是 15m），
-            // 差额摊给其余点。不能回头再跑一次 `fit_capped`——它会把停顿点
-            // 抬回 floor，等于白做，所以这里绕开被停顿的点逐个补。
-            let cur: f64 = w.iter().zip(dts).map(|(a, b)| a * b).sum();
-            let deficit = dist_goal - cur;
-            if deficit > 0.0 {
-                let free: Vec<usize> = (0..w.len()).filter(|i| !stalled.contains(i)).collect();
-                if !free.is_empty() {
-                    let add = deficit / free.len() as f64;
-                    for &i in &free {
-                        let dt = dts.get(i).copied().unwrap_or(1.0).max(1e-6);
-                        let cap = caps.get(i).copied().unwrap_or(ceil);
-                        w[i] = (w[i] + add / dt).min(cap);
-                    }
-                }
-            }
-        }
-    }
-    w
+    route_speeds(points, v0, dts, dist_goal, p, (floor, ceil), None)
 }
 
-/// 等比分摊使 `Σ v·dt` 精确等于 `target`，越界点钳在自己的 cap 上。
-fn fit_capped(w: &mut [f64], dts: &[f64], target: f64, floor: f64, caps: &[f64]) {
-    const TOL_M: f64 = 0.5;
-    for _pass in 0..64 {
-        let dist: f64 = w.iter().zip(dts).map(|(v, dt)| v * dt).sum();
-        if (dist - target).abs() <= TOL_M {
-            break;
+/// 将热身、弯道和冲刺换算为本次目标。起步里程比例只在生成前使用，
+/// 平滑后不再压缩起步段或插入停顿，否则会覆盖生成器的速度限制。
+pub(super) fn route_speeds(
+    points: &[(f64, f64)],
+    v0: f64,
+    dts: &[f64],
+    dist_goal: f64,
+    p: &KinParams,
+    (floor, ceil): (f64, f64),
+    startup: Option<(usize, f64)>,
+) -> Vec<f64> {
+    let duration_s: f64 = dts.iter().sum();
+    if dts.is_empty()
+        || !duration_s.is_finite()
+        || dts.iter().any(|&dt| dt <= 0.0)
+        || !dist_goal.is_finite()
+        || !v0.is_finite()
+        || !floor.is_finite()
+        || !ceil.is_finite()
+        || floor > ceil
+    {
+        return Vec::new();
+    }
+    let (lo, hi) = (feasible_speed(floor), feasible_speed(ceil));
+    let mean = (dist_goal / duration_s).clamp(lo, hi);
+    let cadence_spm = super::biomech::preferred_cadence(mean);
+    let (head, ratio) = startup.unwrap_or_default();
+    let head_s = dts.iter().take(head).sum::<f64>();
+    let (start_speed, cruise) = if head_s > 0.0 && head_s < duration_s && ratio > 0.0 && ratio < 1.0
+    {
+        let initial = (dist_goal * ratio / head_s).clamp(lo, hi);
+        (
+            initial,
+            (dist_goal - initial * head_s) / (duration_s - head_s),
+        )
+    } else {
+        (v0, v0)
+    };
+    let (arc, curvature) = arc_and_curvature(points);
+    let mut elapsed = 0.0;
+    let mut targets = Vec::with_capacity(dts.len());
+    for (i, &dt) in dts.iter().enumerate() {
+        let mut speed = if i < head { start_speed } else { cruise };
+        let midpoint = elapsed + dt * 0.5;
+        if midpoint < p.warmup_s {
+            speed *= 0.85 + 0.15 * midpoint / p.warmup_s;
         }
-        let ratio = target / dist;
-        for (i, wi) in w.iter_mut().enumerate() {
-            let cap = caps.get(i).copied().unwrap_or(f64::INFINITY);
-            *wi = (*wi * ratio).clamp(floor, cap);
+        if p.kick_m > 0.0 && dist_goal > 2.0 * p.kick_m {
+            let remaining = (duration_s - midpoint) * mean;
+            speed *= 1.0 + p.kick_gain * (1.0 - remaining / p.kick_m).max(0.0);
+        }
+        if let Some(&s) = arc.get(i) {
+            speed = speed.min(speed_limit_ahead(&arc, &curvature, s, p));
+        }
+        targets.push(GaitTarget {
+            duration_s: dt,
+            speed_mps: speed.clamp(lo, hi),
+            cadence_spm,
+        });
+        elapsed += dt;
+    }
+
+    // 在平滑前按距边界的余量分配里程差。所有目标都留在区间内，
+    // generate 的两次时长加权平滑会保持这份总里程。
+    let distance: f64 = targets.iter().map(|r| r.speed_mps * r.duration_s).sum();
+    let gap = mean * duration_s - distance;
+    let bound = if gap > 0.0 { hi } else { lo };
+    let room = bound * duration_s - distance;
+    if room.abs() > 1e-9 {
+        let fraction = (gap / room).clamp(0.0, 1.0);
+        for r in &mut targets {
+            r.speed_mps += fraction * (bound - r.speed_mps);
         }
     }
-    for (i, wi) in w.iter_mut().enumerate() {
-        let cap = caps.get(i).copied().unwrap_or(f64::INFINITY);
-        *wi = wi.clamp(floor, cap);
-    }
+    generate(&targets, super::GAIT_WINDOW_S)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.speed_mps)
+        .collect()
 }
 
 /// lag-1 自相关系数。
@@ -412,48 +290,27 @@ pub fn noise_upper_bound(n: usize) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    /// 慢速跑的瞬时速度不许顶到规则上限：生理上限是巡航的 2.2 倍。
-    /// 12:00/km（1.39 m/s）的跑者不会有 6 m/s 的采样点——那在 App 配速图
-    /// 上是 2'47" 的尖刺（issue #7 报的 4'14" 就是这个机制）。
-    #[test]
-    fn slow_run_speeds_capped_at_physiological_ceil() {
-        let n = 120;
-        let pts: Vec<(f64, f64)> = (0..n).map(|i| (i as f64 * 7.0, 0.0)).collect();
-        let dts: Vec<f64> = vec![4.91; n - 1];
-        let v0 = 800.0 / 589.0; // ≈1.36 m/s 巡航
-        let p = KinParams::default();
-        let speeds = pace_profile(&pts, v0, &dts, 800.0, 42, &p, 0.24, 6.0, 1.0);
-        let max = speeds.iter().cloned().fold(-f64::INFINITY, f64::max);
-        assert!(
-            max <= v0 * 2.2 + 0.01,
-            "慢速跑最高瞬时 {max:.2} 超过生理上限 {:.2}",
-            v0 * 2.2
-        );
-    }
-
-    /// 慢速跑的 OU 波动按巡航缩放：相对离散度与标定记录一致（约 31%）
-    /// 而不是绝对 σ 0.353 硬套（那在 1.4 m/s 上等于 86% 的相对抖动）。
-    #[test]
-    fn slow_run_noise_scales_with_cruise() {
-        let n = 240;
-        let pts: Vec<(f64, f64)> = (0..n).map(|i| (i as f64 * 7.0, 0.0)).collect();
-        let dts: Vec<f64> = vec![4.91; n - 1];
-        let v0 = 800.0 / 1178.0; // ≈0.68 m/s
-        let p = KinParams::default();
-        let speeds = pace_profile(&pts, v0, &dts, 800.0, 42, &p, 0.2, 6.0, 1.0);
-        let m = speeds.iter().sum::<f64>() / speeds.len() as f64;
-        let sd =
-            (speeds.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / speeds.len() as f64).sqrt();
-        assert!(
-            sd / m < 0.55,
-            "慢速跑速度相对离散度 {}/{} = {:.0}%，比标定记录（31%）宽出一倍",
-            sd,
-            m,
-            sd / m * 100.0
-        );
-    }
-
     use super::*;
+
+    #[test]
+    fn impossible_average_speeds_stay_within_joint_limits() {
+        let dts = [3.0, 5.0, 5.0, 4.0, 3.0];
+        for (goal, limit) in [(10.0, 0.91), (120.0, 4.0)] {
+            let speeds = pace_profile(
+                &[],
+                goal / 20.0,
+                &dts,
+                goal,
+                42,
+                &KinParams::default(),
+                0.2,
+                8.0,
+                1.0,
+            );
+            assert_eq!(speeds.len(), dts.len());
+            assert!(speeds.iter().all(|v| (v - limit).abs() < 1e-9));
+        }
+    }
 
     /// 一个带直角弯的折线，用于验证弯道降速。
     fn l_shaped(n: usize) -> Vec<(f64, f64)> {
@@ -558,53 +415,38 @@ mod tests {
             4.0,
             1.0,
         );
-        // 中途停顿点是**有意的例外**：它远远低于 floor（0.06 m/s 那种），
-        // 存在的意义就是把 App 配速图的纵轴撑开，别让主体波动被放大成锯齿。
-        // 真机同样有这种点，所以这里只要求「绝大多数点」落在包络内。
-        let stalled = w.iter().filter(|v| **v < 1.5).count();
-        assert!(stalled <= 2, "{stalled} 个点低于 floor，超出停顿点上限");
-        for v in &w {
-            assert!(*v <= 4.0, "速度 {v} 超出上限");
-        }
-        for v in w.iter().filter(|v| **v >= 1.5) {
-            assert!((1.5..=4.0).contains(v), "速度 {v} 越界");
-        }
+        assert_eq!(w.len(), dts.len());
+        assert!(w.iter().all(|v| (1.5..=4.0).contains(v)));
     }
 
-    /// 速度序列必须自相关（不是白噪声），否则分桶统计会露馅。
     #[test]
-    fn profile_is_autocorrelated() {
-        let pts: Vec<(f64, f64)> = (0..300)
-            .map(|i| (30.5, 104.0 + f64::from(i) * 5.0 / m_per_deg_lng(30.5)))
+    fn startup_targets_follow_the_supplied_two_pass_generator() {
+        let dts = [5.0, 10.0, 10.0, 10.0, 5.0];
+        let kin = KinParams {
+            warmup_s: 0.0,
+            kick_m: 0.0,
+            ..Default::default()
+        };
+        // 起步 5 秒走 5 米，其余 35 秒走 95 米。平滑后保留 100 米。
+        let speeds = route_speeds(&[], 2.5, &dts, 100.0, &kin, (0.8, 6.0), Some((1, 0.05)));
+        let targets: Vec<_> = dts
+            .iter()
+            .enumerate()
+            .map(|(i, &duration_s)| GaitTarget {
+                duration_s,
+                speed_mps: if i == 0 { 1.0 } else { 95.0 / 35.0 },
+                cadence_spm: 156.0,
+            })
             .collect();
-        let dts = vec![1.5; 299];
-        let w = pace_profile(
-            &pts,
-            3.0,
-            &dts,
-            1200.0,
-            7,
-            &KinParams::default(),
-            1.0,
-            6.0,
-            1.0,
-        );
-
-        // 真·lag-1 自相关：必须显著高于白噪声上界
-        let r1 = lag1_autocorr(&w);
-        let bound = noise_upper_bound(w.len());
-        assert!(
-            r1 > bound,
-            "速度序列 lag-1 自相关 {r1:.3} 没超过白噪声上界 {bound:.3}，说明不是 OU 过程"
-        );
-        // 也不该接近 1（那是一条直线，没有波动）
-        assert!(r1 < 0.98, "自相关 {r1:.3} 太高，序列几乎是常量");
+        let expected = generate(&targets, 30.0).unwrap();
+        assert_eq!(speeds.len(), expected.len());
+        assert!(speeds.windows(2).all(|pair| pair[0] < pair[1]));
+        for (speed, sample) in speeds.iter().zip(expected) {
+            assert!((speed - sample.speed_mps).abs() < 1e-9);
+        }
+        assert!((speeds.iter().zip(dts).map(|(v, dt)| v * dt).sum::<f64>() - 100.0).abs() < 1e-9);
     }
 
-    /// 反向验证：白噪声的自相关必须被判为「无相关」。
-    ///
-    /// 这条测试保证 `lag1_autocorr` 本身有效——如果它把白噪声也判成有相关，
-    /// 上面那条测试就没有意义了。
     #[test]
     fn white_noise_is_not_autocorrelated() {
         use rand::rngs::StdRng;
@@ -626,12 +468,7 @@ mod tests {
             .map(|i| (30.5, 104.0 + f64::from(i) * 5.0 / m_per_deg_lng(30.5)))
             .collect();
         let dts = vec![1.8; 399];
-        // σ=0：这条测的是冲刺项本身。σ 拉到真机量级（1.10）之后，噪声
-        // 会盖住 12% 的冲刺幅度，测的就不再是冲刺了。
-        let kin = KinParams {
-            sigma: 0.0,
-            ..Default::default()
-        };
+        let kin = KinParams::default();
         let w = pace_profile(&pts, 2.8, &dts, 2000.0, 11, &kin, 1.0, 8.0, 1.0);
         let n = w.len();
         let mid_avg: f64 = w[n / 3..n * 2 / 3].iter().sum::<f64>() / (n / 3) as f64;
@@ -651,7 +488,6 @@ mod tests {
         let dts = vec![1.8; 199];
         let p = KinParams {
             kick_m: 0.0,
-            sigma: 0.0,
             ..Default::default()
         };
         let w = pace_profile(&pts, 2.8, &dts, 1000.0, 11, &p, 1.0, 8.0, 1.0);
@@ -665,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_for_same_seed() {
+    fn profile_is_independent_of_random_seed() {
         let pts: Vec<(f64, f64)> = (0..80)
             .map(|i| (30.5, 104.0 + f64::from(i) * 5.0 / m_per_deg_lng(30.5)))
             .collect();
@@ -686,7 +522,7 @@ mod tests {
             2.8,
             &dts,
             400.0,
-            99,
+            23,
             &KinParams::default(),
             1.0,
             6.0,

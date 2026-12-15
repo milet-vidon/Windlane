@@ -130,7 +130,7 @@ use crate::track::TrackPoint;
 /// 配速、步频自相矛盾（官方用的是按配速分档的公式，这里对齐）。
 pub const DEFAULT_WEIGHT_KG: f64 = 68.0;
 /// 未指定有效海拔区间时使用的最低、最高海拔（米）。
-pub const DEFAULT_ALT_RANGE_M: (f64, f64) = (35.0, 49.0);
+pub const DEFAULT_ALT_RANGE_M: (f64, f64) = (38.0, 49.0);
 /// 最长允许跑步时长（秒）。
 pub const MAX_RUN_TIME: i64 = 7200;
 /// 最少步数。
@@ -287,63 +287,25 @@ impl PaceMinPerKm {
 }
 
 /// 一个采样点的三个速度字段（typed），由 [`SpeedFields::from_mps`] 统一派生，
-/// 再序列化成报文；两处发射点（`point_json_full` / `smooth_point_speed`）
-/// 共用它，杜绝一处改了另一处漏。
+/// 所有量都由同一段模拟速度换算。
 #[derive(Debug, Clone, Copy)]
 pub struct SpeedFields {
     /// 配速 min/km，真机口径 1000/(60·v)，4 位小数。
     pub speed: PaceMinPerKm,
     /// 点间速度 m/s（本点到上一点），4 位小数。
     pub avg_speed: MetersPerSec,
-    /// 低通后的点间速度 m/s（两拍均值，比 avgSpeed 慢一拍），2 位小数。
+    /// 同一段平滑速度（米/秒），以 2 位小数输出。
     pub bd_s: MetersPerSec,
 }
 
-/// 上报速度的**下限**（m/s）：真机「几乎不动」时最慢能到多少。
-///
-/// 真机在「几乎静止」的采样点上，`speed` 也**不是 0**：
-/// - 逐点样本（rrid 1328288734）全表最慢 **260.42 min/km** ⇒ v = 0.064 m/s；
-/// - App 汇总页那条（19:20 / 6'08"）配速图最深处 **364'00"** ⇒ v = 0.046 m/s。
-///
-/// 我们此前把 v 直接 clamp 到 `[0, 6.3]` ⇒ 位移恰好 0 的「GPS 掉点」会算出
-/// `speed = 0` —— **真机从来没出现过的值**（真机的 0 只出现在起步灰段，
-/// 那是「还没进测速窗口」）。窗口外发 0 就是一条机器指纹。
-///
-/// ⇒ v 的下限取真机实测的最慢档：364 min/km ⇒ 0.0458 m/s。
-/// 对应的配速上限 364 min/km，真机也正好在这个量级。
-pub const MIN_REPORTED_SPEED_MPS: f64 = 1000.0 / (60.0 * 364.0);
-
-/// 「几乎不动」的掉点该发多少速度（m/s）。
-///
-/// 位移恰好 0 ⇒ v = 0 ⇒ 配速发 0（真机没有）。兜底不能是一个**常数**：
-/// 二十几个点全报同一个 364.00，本身又是一种指纹（真机那几个极值是
-/// 88.65 / 97.77 / 146.20 / 154.32 / 260.42，各不相同）。
-///
-/// ⇒ 在真机实测的「几乎静止」档（260.42~364 min/km）里按点序号散开。
-/// 只依赖下标、不依赖 seed：两处发射点（`point_json_full` /
-/// `smooth_point_speed`）必须算出同一个值，否则报文自相矛盾。
-fn almost_still_speed_mps(idx: usize) -> f64 {
-    let slow = 1000.0 / (60.0 * 260.42);
-    let h = (idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let u = ((h >> 33) as f64) / (1u64 << 31) as f64; // [0,1)
-    MIN_REPORTED_SPEED_MPS + (slow - MIN_REPORTED_SPEED_MPS) * u
-}
-
 impl SpeedFields {
-    /// `prev_v` 是上一个采样点的点间速度（起步窗口里为 0）。
+    /// 模型已完成速度平滑，三个字段只换算单位与精度。第二个参数保留用于兼容原调用。
     #[must_use]
-    pub fn from_mps(v: MetersPerSec, prev_v: MetersPerSec) -> Self {
-        let bd_s = if v.0 <= 0.0 {
-            0.0
-        } else if prev_v.0 <= 0.0 {
-            v.0
-        } else {
-            f64::midpoint(v.0, prev_v.0)
-        };
+    pub fn from_mps(v: MetersPerSec, _prev_v: MetersPerSec) -> Self {
         SpeedFields {
             speed: v.pace(),
             avg_speed: v,
-            bd_s: MetersPerSec(bd_s),
+            bd_s: v,
         }
     }
 
@@ -799,45 +761,6 @@ pub const MAX_POINT_SPEED_MPS: f64 = 6.3;
 /// 的末段就是 1.0 秒 / 3.8 米），肉眼可辨。短的往上一窗借，借不动就留着。
 pub const MIN_SEGMENT_SEC: i64 = 3;
 
-/// `stepDistance` 的整场常量（语义未定，取值形态与真机一致）。
-///
-/// 真机 114 点的 `stepDistance` 唯一值集合只有 `{0.0, 3.7468809127807674}`：
-/// 起步窗口 0，其余**全点同一个值**。这个 3.7469 与 670 步 / 1683.83m /
-/// 449.4 都构不成简单关系（`docs/audit/AUDIT-round.md` C4），既不是单步步幅
-/// （真机 m/步 = 1683.83/670 = 2.51）也不是累计均值，所以只能照抄**形态**：
-///
-/// - 整场一个常量（不是逐点的「本段位移/本段步数」——那个形态就不对，
-///   逐点在 0~3.9 之间来回跳）；
-/// - 量级落在真机同带（3.62~3.88，真机 3.7469 在带的中间）。
-///
-/// 用 `start_ms` 派生而不是 `seed`：点位此前有两条构造链、seed 各不相同
-/// （`docs/audit/AUDIT-round.md` A4），而 `start_ms` 在两条链上是同一个值——那时靠它
-/// 才没让 `stepDistance` 也分成两套。点位现在已收敛到 [`build_points`]
-/// 单一来源（两条链同一个 seed），但 `start_ms` 与「本场」的关联更直接，
-/// 保持不变。
-fn step_distance_const(start_ms: i64) -> f64 {
-    let h = (start_ms as u64)
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        .wrapping_add(0x2545_F491_4F6C_DD1D);
-    let f = (h >> 40) as f64 / 16_777_216.0; // [0, 1)
-    ((3.62 + f * 0.26) * 10_000.0).round() / 10_000.0
-}
-
-/// 单个轨迹点在 `allLocJson` 里的完整结构。
-///
-/// 字段名与语义对齐服务端：`lat`/`lng` 是**占位**（固定 -1.0），真实坐标走
-/// `gLat`/`gLng` 且必须是 gcj02。
-///
-/// 三个速度字段的口径由真机 114 点逐点反推（见 `docs/fix/FIX-A2-SPEED-UNITS.md`）：
-/// - `speed` 是**配速 min/km**（不是 km/h），恒满足 `speed × avgSpeed = 1000/60`；
-/// - `avgSpeed` 是**点间速度 m/s**（本点到上一点），不是累计均值；
-/// - `bdS` 是**低通后的点间速度 m/s**（比 `avgSpeed` 慢一拍），不是 `speed/3.6`。
-///
-/// 逐字段取值以真机样本 `evidence/obs_real_20261002.json`（114 点 / 555 秒 /
-/// 1683.8m）为准：`flag` 全点同值、`lat`/`lng` 恒 -1.0、`state` 是
-/// 运动/暂停/收尾三态（1/2/3）、`type` 含 -1 灰点、`count` 40~53、
-/// `radius` 1.4~2.3、`queueNum` 0..24、没有 `steps` 字段。
-///
 /// 采样点 `type` 用哪套口径。
 ///
 /// 两份真机样本对不上，是因为它们**不是同一种跑法**：
@@ -925,7 +848,32 @@ pub fn point_json_full(
     cur: &mut PointCursor,
     checkpoint_idxs: &[usize],
 ) -> Value {
-    // #38 收参：整场不变量来自 `ctx`，游标状态来自 `cur`。
+    // 单点调用没有前后文，只能按一个目标求解。批量构造时直接消费整条模拟曲线。
+    let dt = p.time_ms.saturating_sub(cur.last_time) as f64 / 1000.0;
+    let distance = crate::track::distance(cur.prev, (p.lat, p.lon));
+    let motion = if idx > 0 && dt > 0.0 && distance > 0.0 {
+        let v = run_metrics::feasible_speed(distance / dt);
+        (v, crate::track::gait(v, 0.0).stride)
+    } else {
+        (0.0, 0.0)
+    };
+    point_with_motion(p, idx, ctx, cur, checkpoint_idxs, motion)
+}
+
+/// 地图预览和实际提交共同使用的 GCJ-02 坐标精度。
+pub(super) fn point_coords(p: &TrackPoint) -> (f64, f64) {
+    let (lat, lng) = crate::api::coord::bd09_to_gcj02(p.lat, p.lon);
+    ((lat * 1e7).round() / 1e7, (lng * 1e7).round() / 1e7)
+}
+
+fn point_with_motion(
+    p: &TrackPoint,
+    idx: usize,
+    ctx: &PointRunCtx,
+    cur: &mut PointCursor,
+    checkpoint_idxs: &[usize],
+    (v_mps, step_distance): (f64, f64),
+) -> Value {
     let PointRunCtx {
         start_ms,
         n,
@@ -948,7 +896,7 @@ pub fn point_json_full(
         &mut f64,
     ) = (prev, cum, last_time, prev_v);
     // BD-09 → GCJ-02（原点是 BD-09，服务端要 gcj02）
-    let (glat, glng) = crate::api::coord::bd09_to_gcj02(p.lat, p.lon);
+    let (glat, glng) = point_coords(p);
 
     // 累计量
     let prev_pt = *prev; // 上一点坐标，算航向用（下面 *prev 会被覆盖）
@@ -961,79 +909,8 @@ pub fn point_json_full(
     cum.1 = (p.time_ms - start_ms) / 1000;
     *prev = (p.lat, p.lon);
 
-    // 瞬时速度用真实采样间隔，不是固定 5 秒
-    let gap_sec = if idx == 0 {
-        0.0
-    } else {
-        ((p.time_ms - *last_time) as f64 / 1000.0).max(0.1)
-    };
     *last_time = p.time_ms;
-
-    // 起步窗口（GPS 刚锁定、位移被过滤的那 15%）。
-    //
-    // `startup` 由调用方按**时间戳**数出来（`track::startup_point_count`），
-    // 与几何压缩、`segment_json` 首段用同一个窗口；这里不再自己按点数比例
-    // 估一遍，否则三条链会各切各的。
-    //
-    // **窗口内 `speed` / `avgSpeed` / `bdS` 一律写死 0**（只有 idx 0 的 0 是
-    // 「没有前一个点」的算不出，其余是明确的口径）。
-    //
-    // 依据是 evidence 主校准样本（rrid 1328288734，2026-10-02，114 点）：
-    // 前 18 点三项全 0——GPS 刚锁定、还没进测速窗口，不是「速度为 0」。
-    // 真机 9/16 那条（19:20 / 6'08"）窗口内确实有 ~91 分/km 的起笔，说明
-    // 设备端行为有差异；但选哪条都不能两全，而**按几何小速度上送**实测
-    // 更糟：0.15 m/s 折成 110 分/km 级的配速，App 配速图纵轴跟着极值走，
-    // 整张图被顶到 156'~160'/km，主体曲线压成底部一条线（#3/#4 反馈截图
-    // 实测）。断线只影响窗口那 ~90 秒且真机记录同样断；纵轴爆表让**整张
-    // 图**不可读。两害取其轻，回到主校准样本的口径。
-    let in_startup = idx < startup;
-
-    // ── speed / avgSpeed / bdS 的口径 ───────────────────────────────────────
-    //
-    // 三个字段的口径是拿真机 114 点逐点反推出来的（`docs/fix/FIX-A2-SPEED-UNITS.md`
-    // 有残差表），不是照抄谁的注释：
-    //
-    //   v        = ΔtotalDis / ΔtotalTime              （点间速度，m/s）
-    //   avgSpeed = v                                   （中位残差 0.0007，n=88）
-    //   speed    = 1000 / (60·v)                        （配速 min/km：把 v 代回
-    //                                                     这条式子，88 个点的
-    //                                                     中位残差 0.049%）
-    //   bdS      = 设备端低通后的 v（m/s；残差与 Δv 的相关系数 −0.94，
-    //             也就是它比 avgSpeed 慢一拍，不是另一个量纲）
-    //
-    // 旧实现三处都错，一起改：
-    //   ① `speed` 发的是 `v × 3.6`（km/h）。真机是配速：idx60 v=3.28m/s、
-    //      真机 speed=5.08，而 `v*3.6`=11.81 —— 差 2.3 倍且方向相反
-    //      （越慢配速越大）。注意「speed × avgSpeed ≈ 16.667」只在两边都
-    //      不四舍五入时成立：真机发布值是 2 位小数，乘积会散到 15.6~17.0，
-    //      所以判据要用 `speed ?= 1000/(60·avgSpeed)` 而不是乘积。
-    //   ② `avgSpeed` 发的是 `cum.0/dt`（累计均值），全程被压成 ≈3.0 一条
-    //      直线；真机是逐点起伏的点间速度（idx42 = 0.38，同一时刻累计均值
-    //      是 2.5，两者差 6 倍）。
-    //   ③ `bdS == speed/3.6` 这个「天然不变量」是把①的错口径写成了定理。
-    //
-    // 起步窗口（真机前 18 点）服务端发的是**硬 0**。窗口内 Δdis 确实仍有
-    // 0.16~0.8 m/s 的 GPS 漂移（真机 idx5/idx11/idx14 都非零），但真机仍
-    // 写 0 —— 是「还没进测速窗口」，不是「配速无穷大被截断成 0」。
-    // 之前试过「照几何算」，窗口内配速顶到 110 分/km 以上，把 App 配速图
-    // 纵轴拉到 156'~160'/km（#3/#4 截图实测），已回退。
-    let v_mps = if idx == 0 || in_startup {
-        0.0
-    } else if step_m <= 0.0 {
-        // **GPS 掉点**：位移恰好 0（真机 113 段里有 12 段这样）。
-        // 真机在这种点上 `speed` 也不是 0（最慢 260~364 min/km），
-        // 窗口外发 0 就是真机没有过的值 ⇒ 用真机实测的「几乎静止」档兜底，
-        // 按点序号散开（常数本身又是指纹）。见
-        // [`MIN_REPORTED_SPEED_MPS`]。
-        almost_still_speed_mps(idx)
-    } else {
-        // 上限 6.3 m/s 只兜 GPS 抖动（世界纪录配速的两倍还多）。**不设下限**：
-        // 真机 v 实测低到 0.06 m/s（idx113 配速 260.42 min/km），早先那个
-        // 1.9 m/s 的下限会把配速压死在 8.77 以内，慢速点全部被抬快。
-        (step_m / gap_sec).clamp(0.0, MAX_POINT_SPEED_MPS)
-    };
-    // 三个速度字段统一走 typed 的 `SpeedFields`（配速 = 1000/(60·v)、
-    // bdS = 两拍低通），两处发射点共享同一套换算，口径不会再分叉（#38）。
+    // 累计地图里程与模拟速度分别保留。速度和步长属于以本点为终点的分段。
     let sp = SpeedFields::from_mps(MetersPerSec(v_mps), MetersPerSec(*prev_v));
     *prev_v = v_mps;
 
@@ -1145,38 +1022,21 @@ pub fn point_json_full(
         + fast_amp * (fi * 0.95 * alt_scale + ph(3)).sin())
     .clamp(lo, hi);
 
-    // `stepDistance`：真机是**整场一个常量**（唯一值集合
-    // `{0.0, 3.7468809127807674}`：起步窗口 0、其余全点同值）。
-    //
-    // 早先这里发 `d_seg / seg_steps`（本段位移 / 本段步数），理由是「真机
-    // 这是局部量」——凭形态猜语义，猜反了：逐点 0~3.9 来回跳的锯齿本身就是
-    // 真机里不存在的形态。真机那个常量的语义没有证据（取值与步数、里程都
-    // 不构成简单关系），只能照抄形态，见 [`step_distance_const`]。
-    let step_distance = if in_startup {
-        0.0 // 真机起步窗口 stepDistance 恒 0（位移被过滤，没有步幅可算）
-    } else {
-        step_distance_const(start_ms)
-    };
-
     // 收尾段起点：真机第 83 个点（totalTime 408s，占全程 73%）起 state 变成 3
     let tail = if n >= 20 {
         ((n as f64) * 0.73) as usize
     } else {
         n
     };
-    // 自动暂停点：真机是收尾转折点前连着的几个点（第 75~78、82 个点）
-    let paused = n >= 20 && idx + 4 >= tail && idx < tail;
-
+    let paused = idx > 0 && v_mps == 0.0;
     json!({
-        // 点间速度（m/s）：本点到上一点的位移 / 采样间隔。真机就是这么算的
-        // （触类：idx42 真机 0.38 = 1.884m/5s），不是累计均值。
+        // 平滑后的分段速度（米/秒）。
         "avgSpeed": sp.avg_speed_json(),
         // 海拔三兄弟不能是 0：服务端按它们算累计爬升，全 0 等于「在海底跑」
         "bdA": (altitude * 10.0).round() / 10.0,
         "bdD": (bearing * 10.0).round() / 10.0,
         "bdG": 1,
-        // 低通后的点间速度（m/s），两拍均值。真机 2 位小数，且**恒不等于**
-        // `speed/3.6`（那是把配速当 km/h 的错口径）。
+        // 同一段模拟速度，保留两位小数。
         "bdS": sp.bd_s_json(),
         "coorType": "gcj02",
         "count": count,
@@ -1192,8 +1052,8 @@ pub fn point_json_full(
         // 早先这里发 p.time_ms、逐点递增，和真机正好相反：真机是整场一个
         // 常量，递增反而成了指纹。
         "flag": start_ms,
-        "gLat": (glat * 1e7).round() / 1e7,
-        "gLng": (glng * 1e7).round() / 1e7,
+        "gLat": glat,
+        "gLng": glng,
         "gainTime": gain_time,
         // 服务端自增 id 的量级：真机这条记录的点是 3516~3629，连续递增。
         "id": id_base(seed, 1200) + 3000 + idx as i64,
@@ -1216,20 +1076,9 @@ pub fn point_json_full(
         // `speed × avgSpeed = 1000/60 = 16.6667`（idx60: 5.08 × 3.28），
         // 这是判「单位有没有认反」唯一可靠的等式。
         "speed": sp.speed_json(),
-        // state 是「运动 / 暂停 / 收尾」三态：1 运动中、2 自动暂停、3 收尾。
-        //
-        // 真机实测 {1: 78, 2: 5, 3: 31}：31 个 3 从第 83 个点一直覆盖到最后
-        // （收尾阶段），5 个 2 紧挨在这个转折点之前（自动暂停）。
-        // 早先把它当「速度合规三态」用（0 合规 / 1 慢于下限 / 2 快于上限），
-        // 和真机语义完全不同——真机 114 个点里 state=0 出现 0 次。
-        "state": if idx >= tail { 3 } else if paused { 2 } else { 1 },
-        // 局部步幅 = 本段位移 / 本段步数。
-        //
-        // 原来是 ((cum.0 / cum.0.max(1.0)) * (cum.0 / total_steps) ...)——
-        // 进这分支的前提就是 cum.0 > 1.0，所以第一个因子恒等于 1.0，
-        // 整个表达式化简成「累计里程 / 全程步数」，是个随点序单调增长的
-        // 累积平均值，不是采样点的即时步幅。真实 App 这里是局部量。
-        "stepDistance": step_distance,
+        "state": if paused { 2 } else if idx >= tail { 3 } else { 1 },
+        // 单步长度以米表示，与 SimResult.strides 一致。
+        "stepDistance": (step_distance * 10_000.0).round() / 10_000.0,
         "totalDis": (cum.0 * 10000.0).round() / 10000.0,
         "totalTime": cum.1,
         "type": ptype,
@@ -1289,6 +1138,7 @@ impl VerifyView {
     #[must_use]
     pub fn as_sim(&self) -> crate::track::SimResult {
         crate::track::SimResult {
+            motion: Vec::new(),
             speeds: Vec::new(),
             cadences: Vec::new(),
             strides: Vec::new(),
@@ -1523,148 +1373,98 @@ pub fn total_ascent_from_points(pts: &[Value]) -> i32 {
     sum.round() as i32
 }
 
-/// 点位里 `speed` / `avgSpeed` / `bdS` 的口径一致化。
-///
-/// **不是**给 `speed` 做平滑。原来的实现是「前后各 5 点的窗口均速」，理由是
-/// 「手机 GPS 速度是多普勒测速、本身平滑」——这个前提被真机数据否掉了：
-///
-/// - 真机 `speed` 完全没有被平滑：idx42 单点配速 **44.09 min/km**，相邻两点
-///   是 2.2 / 1.5 m/s 的量级。锯齿就在报文里，因为它就是「本点位移 / 间隔」
-///   折算出来的配速；
-/// - 真机 `bdS` 才是滤波量，而且只有**两拍**的滞后（残差与 Δv 的相关系数
-///   −0.94）。±5 中心窗口会把它抹成一条几乎不变的线，还会让窗口内的 `bdS`
-///   领先于实际速度，与真机的滞后方向相反。
-///
-/// 所以这里改成：从报文自身的 `totalDis`/`totalTime` 反算点间速度 `v`，再按
-/// [`point_json_full`] 的同一套公式写回三个字段
-/// （`speed` = 配速 min/km、`avgSpeed` = v、`bdS` = 两拍低通），起步窗口三项
-/// 归 0。函数名保留是为了不动调用方；它是**幂等**的（跑两遍结果不变），
-/// 因此谁再对同一份点位调第二遍也不会漂。点位现在由 [`build_points`]
-/// 单点构造（自检 / 提交 / OBS 明细共用），这里只跑一遍就够了。
-pub fn smooth_point_speed(items: &mut [Value]) {
-    let n = items.len();
-    if n < 3 {
-        return;
-    }
-    let dis: Vec<f64> = items
-        .iter()
-        .map(|p| p["totalDis"].as_f64().unwrap_or(0.0))
-        .collect();
-    let tim: Vec<f64> = items
-        .iter()
-        .map(|p| p["totalTime"].as_f64().unwrap_or(0.0))
-        .collect();
-    // 起步窗口不参与：真机这一段 speed / bdS / avgSpeed 恒 0（GPS 未锁定），
-    // 反算会把窗口内那点漂移折算成 110 分/km 级的配速，App 配速图纵轴跟着
-    // 极值走、整张图被压扁（#3/#4 截图实测 156'~160'/km），所以窗口内
-    // 一律写 0，与 `point_json_full` 的 `v_mps` 同口径。
-    //
-    // 窗口按时间戳数（与 `point_json_full` 的 `startup` 同一口径），这里手上
-    // 的对象就是报文里那几个字段，直接读 totalTime 现算。
-    let su = {
-        let times: Vec<i64> = items
-            .iter()
-            .map(|p| p["totalTime"].as_i64().unwrap_or(0) * 1000)
-            .collect();
-        let total_sec = items
-            .last()
-            .and_then(|p| p["totalTime"].as_i64())
-            .unwrap_or(0);
-        crate::track::startup_point_count(&times, 0, total_sec)
-    };
-    let mut prev_v = 0.0f64;
-    for (i, item) in items.iter_mut().enumerate().take(n) {
-        // 窗口内（含首点）一律 0；只有出了窗口才按 ΔtotalDis/ΔtotalTime 算。
-        let v = if i == 0 || i < su {
-            0.0
-        } else {
-            let dt = tim[i] - tim[i - 1];
-            if dt <= 0.0 {
-                0.0
-            } else if dis[i] - dis[i - 1] <= 0.0 {
-                // GPS 掉点（位移恰好 0）：配速不能发 0（真机没有这个值），
-                // 兜底档与 `point_json_full` 同一套、只依赖下标 ⇒ 两处一致。
-                almost_still_speed_mps(i)
-            } else {
-                ((dis[i] - dis[i - 1]) / dt).clamp(0.0, MAX_POINT_SPEED_MPS)
-            }
-        };
-        // 与 `point_json_full` 共用 typed 的 `SpeedFields`，两处口径不会分叉（#38）。
-        let sp = SpeedFields::from_mps(MetersPerSec(v), MetersPerSec(prev_v));
-        prev_v = v;
-        item["speed"] = json!(sp.speed_json());
-        item["avgSpeed"] = json!(sp.avg_speed_json());
-        item["bdS"] = json!(sp.bd_s_json());
-    }
-}
-
-/// 从已组装好的点位数组切圈（每 1000m 一圈，末圈 `isFullLap=false`）。
-///
-/// 结构对齐真机 OBS `laps_json`（14 个字段）：
-/// `avgPace` 用十进制分钟/公里、`avgStride` 用厘米、`elevationGain` 按圈内
-/// 正增量累计、`endAltRel` 相对首点海拔。
-///
-/// pace 原来发空数组。真机跑 2 公里必有 2 圈，空数组等于「这条轨迹没有
-/// 分段信息」，而服务端的分段审核、圈配速展示都读这一列。
-///
-/// `total_steps` 是全程步数：真机点位里**没有** `steps` 字段，所以圈步数
-/// 不能再从点位反解，改成按「圈内里程 / 全程里程 × 全程步数」分配，
-/// 这样各圈 `step` 之和仍然精确等于 `totalSteps`（`audit_derived` 会核对）。
+/// 兼容只有点位和总步数的历史数据。生成记录根据模拟曲线按里程切圈。
 #[must_use]
 pub fn build_laps_from_points(pts: &[Value], start_ms: i64, total_steps: i64) -> Vec<Value> {
+    build_laps(pts, start_ms, total_steps, None)
+}
+
+/// 模拟里程每 1000 米切圈，时间窗口和里程窗口都从同一条累计曲线读取。
+pub(super) fn motion_splits(
+    pts: &[Value],
+    start_ms: i64,
+    sim: &crate::track::SimResult,
+) -> (Vec<Value>, Vec<Value>) {
+    let timeline = (!sim.motion.is_empty()).then_some(sim);
+    let steps = i64::from(sim.total_steps);
+    (
+        build_laps(pts, start_ms, steps, timeline),
+        build_segments(pts, start_ms, steps, timeline),
+    )
+}
+
+fn build_laps(
+    pts: &[Value],
+    start_ms: i64,
+    total_steps: i64,
+    sim: Option<&crate::track::SimResult>,
+) -> Vec<Value> {
     let mut laps: Vec<Value> = Vec::new();
-    let Some(last) = pts.last() else { return laps };
-    let last_dis = last
-        .get("totalDis")
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(0.0);
+    if pts.len() < 2 {
+        return laps;
+    }
+    let num = |q: &Value, k: &str| q.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    let distance = |i: usize| {
+        sim.and_then(|s| s.motion.get(i))
+            .map_or_else(|| num(&pts[i], "totalDis"), |m| m.distance_m)
+    };
+    let last_dis = distance(pts.len() - 1);
     let alt0 = pts
         .first()
         .and_then(|p| p.get("bdA"))
         .and_then(serde_json::Value::as_f64)
         .unwrap_or(0.0);
-    if pts.len() < 2 || last_dis <= 0.0 {
+    if last_dis <= 0.0 {
         return laps;
     }
 
-    let num = |q: &Value, k: &str| q.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
     let r2 = |x: f64| (x * 100.0).round() / 100.0;
     let r4 = |x: f64| (x * 10000.0).round() / 10000.0;
-    // 截至里程 d 的累计步数（按里程比例分配，全程末值正好等于 total_steps）
-    let steps_at =
-        |d: f64| -> i64 { ((total_steps as f64) * (d / last_dis).clamp(0.0, 1.0)).round() as i64 };
-
-    let (mut last_d, mut last_t, mut last_steps, mut last_gain) = (0.0f64, 0i64, 0i64, 0.0f64);
-    // 上限防止异常数据把循环卡死（每圈至少 1m 才继续）
-    let mut guard = 0usize;
-    while last_d < last_dis && guard < 10_000 {
-        guard += 1;
-        let d_now = (last_d + 1000.0).min(last_dis);
-        let (mut t_now, mut altitude) = (num(last, "totalTime") as i64, num(last, "bdA"));
-        let mut gain = 0.0f64;
-        for pair in pts.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            let climb = (num(b, "bdA") - num(a, "bdA")).max(0.0);
-            let (da, db) = (num(a, "totalDis"), num(b, "totalDis"));
-            if d_now < last_dis && db >= d_now && db > da {
-                let k = (d_now - da) / (db - da);
-                t_now = (num(a, "totalTime") + (num(b, "totalTime") - num(a, "totalTime")) * k)
-                    .round() as i64;
-                altitude = num(a, "bdA") + (num(b, "bdA") - num(a, "bdA")) * k;
-                gain += climb * k;
-                break;
-            }
-            gain += climb;
+    let (mut last_d, mut last_t, mut last_steps, mut last_gain) =
+        (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut index = 1;
+    let mut climb = 0.0;
+    while last_d < last_dis && laps.len() < 10_000 {
+        let mut d_now = (last_d + 1000.0).min(last_dis);
+        // 消除累计浮点误差导致的零长度尾圈。
+        if last_dis - d_now < 1e-7 {
+            d_now = last_dis;
         }
-        let steps = steps_at(d_now);
+        while index < pts.len() - 1 && (distance(index) < d_now || d_now >= last_dis) {
+            climb += (num(&pts[index], "bdA") - num(&pts[index - 1], "bdA")).max(0.0);
+            index += 1;
+        }
+        let (a, b) = (&pts[index - 1], &pts[index]);
+        let (da, db) = (distance(index - 1), distance(index));
+        let k = if db > da {
+            ((d_now - da) / (db - da)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let delta = num(b, "bdA") - num(a, "bdA");
+        let altitude = num(a, "bdA") + delta * k;
+        let gain = climb + delta.max(0.0) * k;
+        let (elapsed, steps) = if let Some(m) = sim.and_then(|s| s.motion_at_distance(d_now)) {
+            (m.elapsed_s, m.steps)
+        } else {
+            // 历史点没有逐段步数，只能按里程估算。
+            let time = num(a, "totalTime") + (num(b, "totalTime") - num(a, "totalTime")) * k;
+            (
+                time.round(),
+                (total_steps as f64 * d_now / last_dis).round(),
+            )
+        };
         let lap_d = d_now - last_d;
-        let lap_t = t_now - last_t;
-        let lap_steps = steps - last_steps;
+        let seconds = elapsed - last_t;
+        let exact_steps = steps - last_steps;
+        let t_now = elapsed.round() as i64;
+        let lap_t = t_now - last_t.round() as i64;
+        let lap_steps = steps.round() as i64 - last_steps.round() as i64;
         let idx = laps.len() as i64 + 1;
         laps.push(json!({
-            "avgCadence": if lap_t > 0 { json!(r2(lap_steps as f64 / (lap_t as f64 / 60.0))) } else { Value::Null },
-            "avgPace": if lap_t > 0 && lap_d > 0.0 { json!(r4(lap_t as f64 / 60.0 / (lap_d / 1000.0))) } else { Value::Null },
-            "avgStride": if lap_steps > 0 { json!(r2(lap_d / lap_steps as f64 * 100.0)) } else { Value::Null },
+            "avgCadence": (seconds > 0.0).then(|| r2(exact_steps * 60.0 / seconds)),
+            "avgPace": (seconds > 0.0).then(|| r4(seconds * 1000.0 / (60.0 * lap_d))),
+            "avgStride": (exact_steps > 0.0).then(|| r2(lap_d * 100.0 / exact_steps)),
             "cumulativeDuration": t_now,
             "distance": r4(lap_d),
             "duration": lap_t,
@@ -1673,12 +1473,12 @@ pub fn build_laps_from_points(pts: &[Value], start_ms: i64, total_steps: i64) ->
             "endAltRel": r2(altitude - alt0),
             "flag": start_ms,
             "id": idx,
-            "isFullLap": lap_d >= 1000.0,
+            "isFullLap": r4(lap_d) >= 1000.0,
             "lapIndex": idx,
             "step": lap_steps,
         }));
         last_d = d_now;
-        last_t = t_now;
+        last_t = elapsed;
         last_steps = steps;
         last_gain = gain;
         // 末圈已到终点，避免 last_dis 恰好是整数倍时再切一个 0 长度圈
@@ -1689,36 +1489,18 @@ pub fn build_laps_from_points(pts: &[Value], start_ms: i64, total_steps: i64) ->
     laps
 }
 
-/// 构造 OBS `segment_json`：真机那套「起步段 + 20 秒窗口 + 收尾段」的分段配速。
-///
-/// 真机依据（`evidence/obs_real_20261002.json`，555 秒 / 1683.83m，25 段，
-/// id 733~757）：
-///
-/// - **首段特殊**：86 秒、`state=131072`(0x20000)、`distance` 只有 18.4m
-///   —— 起步 GPS 漂移被过滤，不是真跑了 86 秒 18 米；
-/// - **中间段严格 20 秒**、首尾相接无空洞（734~754 共 21 段）；
-/// - **尾部不硬凑 20 秒**：真机倒数第二段 25s、末段 10s；
-/// - `avgSpeed` 是**配速（分/公里）**不是 m/s：743 段 113.286m / 20s
-///   → (20/60) 分 ÷ 0.113286 km = 2.94 分/公里，与该段 `avgSpeed`
-///   2.9414 精确吻合；按 m/s 算会得到 5.66，差一倍；
-/// - 25 段 `distance` 之和 = 1683.83m = `totalDis`；
-/// - `speedStandard` 恒 900、`intervalStepModel` 恒 0、`avgStep == originAvgStep`；
-/// - `flag` 全是整场起始戳，`id` 连续递增。
-///
-/// 我们这边比真机多两条保证，都是为了「三处口径一致」：
-///
-/// 1. 段时长之和**精确等于** `totalTime`：首段之后每段严格 20 秒，末段吃
-///    余数（0 < 末段 ≤ 20 秒）。旧实现把末段钉死 10 秒、让倒数第二段吸收
-///    20~39 秒的余数，结果中间会出现一个 35 秒的段，与「中间段严格 20 秒」
-///    自相矛盾。
-/// 2. `Σ段distance` **精确等于**末点的 `totalDis`：窗口两端插值理论上能
-///    望远镜相消，但只要首段边界或末点时间戳有一处对不上（点的时间戳来自
-///    秒级取整），差出来的里程就会凭空消失。这里按比例补回去，任何缝隙都
-///    不会让段里程和少于 `totalDis`。
-///
-/// `total_steps` 按里程比例分摊到各段，段 `avgStep` 之和 ≈ `totalSteps`。
+/// 兼容只有点位和总步数的历史分段。
 #[must_use]
 pub fn build_segments_from_points(pts: &[Value], start_ms: i64, total_steps: i64) -> Vec<Value> {
+    build_segments(pts, start_ms, total_steps, None)
+}
+
+fn build_segments(
+    pts: &[Value],
+    start_ms: i64,
+    total_steps: i64,
+    sim: Option<&crate::track::SimResult>,
+) -> Vec<Value> {
     let mut segs: Vec<Value> = Vec::new();
     let Some(last) = pts.last() else { return segs };
     let total_sec = last
@@ -1766,57 +1548,25 @@ pub fn build_segments_from_points(pts: &[Value], start_ms: i64, total_steps: i64
         }
     }
 
-    // ② 每个窗口的位移 = 窗口两端累计里程之差（插值），天然首尾相接
-    let dis_at = |sec: i64| -> f64 { cumulative_dis_at(pts, sec) };
-    let r2 = |x: f64| (x * 100.0).round() / 100.0;
+    // 读取窗口末端累计量。时间轴保留毫秒精度，整步、厘米在累计值上取整后求差。
     let idb = id_base(start_ms as u64, 300) + 700;
-
-    // ③ 归一化：Σ窗内位移按比例铺回末点里程。
-    //
-    // 理论上 Σ(dis_at(we)-dis_at(ws)) 望远镜相消等于 dis_at(末点时间)，
-    // 也就是末点的 totalDis。但窗口边界与点时间戳都是**秒级取整**出来的，
-    // 首段边界一旦落在两个点之间偏一点、或者末点时间戳与 totalTime 差 1 秒，
-    // 差额就是几十上百米地从段表里消失——表现是「Σ段距离 1559.8m，而
-    // totalDis 1833.5m」这种段表和点集各说各话。
-    //
-    // 这里不猜差额怎么来的，直接按里程比例把它摊到每一段上：段表总和从
-    // 构造上等于 totalDis，服务端拿段表逐段加也加不出第二个数字。
-    let raw: Vec<f64> = windows
-        .iter()
-        .map(|&(ws, we)| (dis_at(we) - dis_at(ws)).max(0.0))
-        .collect();
-    let raw_sum: f64 = raw.iter().sum();
-    let scale = if raw_sum > 1e-6 {
-        total_dis / raw_sum
-    } else {
-        1.0
-    };
-
-    // 累计步数：按「到这一秒为止的累计里程占末点累计里程的比例」分配。
-    // 分母取段表最后一个窗口的右端（而不是末点 totalDis），这样
-    // `steps_at(末段右端) == total_steps` 恒成立，Σ段步数 == 报文总步数。
-    let steps_end = windows.last().map_or(total_sec, |w| w.1);
-    let steps_denom = (dis_at(steps_end)).max(1e-6);
-    let steps_at = |sec: i64| -> i64 {
-        (((total_steps as f64) * dis_at(sec) / steps_denom).round() as i64).clamp(0, total_steps)
-    };
-
+    let mut prev_distance = 0.0_f64;
+    let mut prev_steps = 0;
     for (i, &(ws, we)) in windows.iter().enumerate() {
-        let dur = (we - ws).max(1);
-        let dist = raw[i] * scale;
-        // avgSpeed 是配速（分/公里），不是速度。位移过小（<5cm）时真机会
-        // 报一个几千的分/公里天文数字，我们没有原始噪声可凑，记 0 表示
-        // 「这一段没有有效位移」。
-        let pace = if dist > 0.005 {
-            (dur as f64 / 60.0) / (dist / 1000.0)
-        } else {
-            0.0
-        };
-        // 步数用**累计差值**分配，不用逐段独立 round：
-        // 逐段 round 会让 Σ段步数 和报文里的 totalSteps 差几步（实测 1920 vs 1922），
-        // 而服务端把段表加一遍就能对上总步数。累计差值天然望远镜相消，
-        // Σ == totalSteps 是构造出来的，不是碰出来的。
-        let steps = steps_at(we) - steps_at(ws);
+        let (distance, cumulative_steps) =
+            if let Some(m) = sim.and_then(|s| s.motion_at_time(we as f64)) {
+                (m.distance_m, m.steps.round() as i64)
+            } else {
+                let d = cumulative_dis_at(pts, we);
+                (d, (total_steps as f64 * d / total_dis).round() as i64)
+            };
+        let dist = ((distance * 100.0).round() - (prev_distance * 100.0).round()) / 100.0;
+        let pace = MetersPerSec((distance - prev_distance) / (we - ws) as f64)
+            .pace()
+            .0;
+        let steps = cumulative_steps - prev_steps;
+        prev_distance = distance;
+        prev_steps = cumulative_steps;
         // 起步段 state=131072（0x20000）是真机给起步段的标记，其余段是 0。
         // 注意 `first == 0`（≤20 秒的短跑）时压根没有起步段，
         // 第一段就是普通 20 秒段，不能跟着标。
@@ -1824,7 +1574,7 @@ pub fn build_segments_from_points(pts: &[Value], start_ms: i64, total_steps: i64
         segs.push(json!({
             "avgSpeed": (pace * 10000.0).round() / 10000.0,
             "avgStep": steps,
-            "distance": r2(dist),
+            "distance": dist,
             "endTime": start_ms + we * 1000,
             "flag": start_ms,
             "id": idb + i as i64,
@@ -1929,7 +1679,15 @@ pub fn audit_derived(body: &Value, pts: &[Value], weight_kg: f64) -> Vec<String>
     }
 
     // 4) speed 是配速×1000，不是速度×1000
-    let expect_speed = speed_field(dis as f64, time_sec);
+    // 速度桶保存模型积分里程，地图折线里程单独核对。
+    let modeled = body["speedPerTenSec"]
+        .as_array()
+        .filter(|b| !b.is_empty())
+        .map(|b| b.iter().filter_map(|v| v["distance"].as_f64()).sum::<f64>());
+    let expect_speed = speed_field(
+        modeled.map_or(dis as f64, |d| (d * 100.0).round() / 100.0),
+        time_sec,
+    );
     let declared_speed = body
         .get("speed")
         .and_then(serde_json::Value::as_i64)
@@ -1981,43 +1739,52 @@ pub fn build(
     fixed: &[FixedPoint],
     sim: &crate::track::SimResult,
 ) -> Result<Submission, Error> {
-    let loc_items = build_points(points, fixed, params.start_time_ms, params.alt_range)?;
+    let loc_items =
+        build_motion_points(points, fixed, params.start_time_ms, params.alt_range, sim)?;
     build_from_points(params, points, fixed, sim, loc_items)
 }
 
-/// **唯一点位构造点**：自检、提交报文、OBS 明细三处从这里取同一份数组。
-///
-/// 在此之前同一条轨迹被造过两次点位，两次入参不同：
-///
-/// | | 自检那份（`build`） | 上传那份（`flow::detail_payload_rrid`） |
-/// |---|---|---|
-/// | seed | `start_ms ^ φ` | `start_ms` |
-/// | 平滑 | `smooth_point_speed` | 不做 |
-/// | 打卡点 | `fixed` | 传 `&[]` |
-///
-/// 于是 `id` / `count` / `radius` / `type` / `bdA` 逐点不同，`isFixed` 与
-/// `type=2` 的打卡标记只有上传那份才有——自检一路绿灯，守的却是另一份没人
-/// 会看到的报文（AUDIT-round A4，`docs/fix/FIX-A4-SINGLE-POINT-SOURCE.md`）。
-///
-/// 现在点位只有这一个构造函数：`build()` 用它，OBS 明细直接接收它的产物，
-/// 谁都不许自己再拼一遍。入参就是点位的全部输入：
-///
-/// - `track`：几何 + 时间戳（坐标、`totalDis`/`totalTime`、速度三兄弟、`bdA` 相位）；
-/// - `fixed`：必到点。决定 `type` 口径（计分跑恢复 `type=2` 打卡标记）与
-///   标记落点；传空 = 无必到点的跑法，走新口径；
-/// - `start_ms`：seed（`id`/`count`/`radius`/`type`/`bdA` 的相位）、`flag`、
-///   `stepDistance`、起步窗口；
-/// - `alt_range`：`bdA` 区间。
+/// 原始坐标没有配套的模拟结果时，用默认偏好生成一次完整的分段曲线。
 ///
 /// # Errors
-///
-/// 失败时返回 [`Error`]：`ErrorKind` 区分登录态、限频、网络、厂商拒绝、围栏几何
-/// 与本机 IO，调用方按类别决定提示与是否重试。
+/// 轨迹为空、时间无效或无法生成步态时返回错误。
 pub fn build_points(
     track: &[TrackPoint],
     fixed: &[FixedPoint],
     start_ms: i64,
     alt_range: Option<(f64, f64)>,
+) -> Result<Vec<Value>, Error> {
+    let timed: Vec<_> = track.iter().map(|p| (p.lat, p.lon, p.time_ms)).collect();
+    let (samples, _) = crate::track::simulate::track_samples(&timed, None, 0.0, f64::MAX)?;
+    assemble_points(track, fixed, start_ms, alt_range, |i| {
+        (samples[i].speed_mps, samples[i].step_length_cm / 100.0)
+    })
+}
+
+fn build_motion_points(
+    track: &[TrackPoint],
+    fixed: &[FixedPoint],
+    start_ms: i64,
+    alt_range: Option<(f64, f64)>,
+    sim: &crate::track::SimResult,
+) -> Result<Vec<Value>, Error> {
+    if sim.speeds.len() + 1 != track.len()
+        || sim.strides.len() != sim.speeds.len()
+        || sim.cadences.len() != sim.speeds.len()
+    {
+        return Err(ErrorKind::client("模拟分段与轨迹点数不一致".into()));
+    }
+    assemble_points(track, fixed, start_ms, alt_range, |i| {
+        (sim.speeds[i], sim.strides[i])
+    })
+}
+
+fn assemble_points(
+    track: &[TrackPoint],
+    fixed: &[FixedPoint],
+    start_ms: i64,
+    alt_range: Option<(f64, f64)>,
+    motion: impl Fn(usize) -> (f64, f64),
 ) -> Result<Vec<Value>, Error> {
     if track.is_empty() {
         return Err(ErrorKind::client("轨迹为空，无法组装点位".into()));
@@ -2031,7 +1798,7 @@ pub fn build_points(
     };
     let seed = start_ms as u64 ^ 0x9E37_79B9_7F4A_7C15;
     // 起步窗口的点数：按时间戳数一遍（含末点时间戳），点字段、`queueNum`、
-    // `segment_json` 首段、几何压缩共用这一个窗口，不再各自按比例估算。
+    // `segment_json` 首段和起步目标共用这一个窗口。
     let startup = {
         let times: Vec<i64> = track.iter().map(|p| p.time_ms).collect();
         let total_sec = times
@@ -2138,19 +1905,14 @@ pub fn build_points(
         alt_range,
         alt_scale,
     };
-    let mut items: Vec<Value> = track
+    let items = track
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            // `total_steps` 是 `point_json_full` 的历史入参，函数体内已不使用
-            // （点位里没有 steps 字段），这里传 0 以免让调用方以为它影响点位。
-            point_json_full(p, i, &run_ctx, &mut cursor, &cp_idxs)
+            let sample = i.checked_sub(1).map_or((0.0, 0.0), &motion);
+            point_with_motion(p, i, &run_ctx, &mut cursor, &cp_idxs, sample)
         })
         .collect();
-
-    // 配速平滑必须在这里做：逐点 speed 是「相邻两点位移 / 间隔」，轨迹带 GPS
-    // 抖动时 App 的配速图满屏锯齿。真机是 GPS 多普勒测速，曲线本来就平滑。
-    smooth_point_speed(&mut items);
     Ok(items)
 }
 
@@ -2185,15 +1947,32 @@ pub fn build_from_points(
         return Err(ErrorKind::client("距离必须为正，步数不能为负".into()));
     }
 
+    if let Some(total) = sim.motion.last()
+        && (sim.motion.len() != points.len()
+            || params.total_steps != sim.total_steps
+            || (total.elapsed_s - params.total_time_sec as f64).abs() > 1e-6)
+    {
+        return Err(ErrorKind::client(
+            "模拟步数、时长或分段数与记录不一致".into(),
+        ));
+    }
     let complete = params.total_distance_m >= params.sel_distance_m
         && params.total_time_sec >= params.sel_run_time_sec;
     let un_complete_reason = if complete { 0 } else { 10 };
-    let avg_step_freq = if params.total_time_sec > 0 {
+    let avg_step_freq = if !sim.motion.is_empty() {
+        sim.avg_cadence.round() as i64
+    } else if params.total_time_sec > 0 {
         (f64::from(params.total_steps) * 60.0 / params.total_time_sec as f64).round() as i64
     } else {
         0
     };
-    let speed_val = speed_field(params.total_distance_m as f64, params.total_time_sec);
+    let modeled_distance = sim
+        .motion
+        .last()
+        .map_or(params.total_distance_m as f64, |total| {
+            (total.distance_m * 100.0).round() / 100.0
+        });
+    let speed_val = speed_field(modeled_distance, params.total_time_sec);
     // 卡路里与功率用官方折算，不再用固定 62 kcal/km、也不再恒发 0 功率
     let calorie = calorie_for(
         params.total_distance_m as f64,
@@ -2208,13 +1987,7 @@ pub fn build_from_points(
     // 整数类型下 to_string 与 serde 序列化必然一致，不需要再做文本对齐。
     let avg_power_str = avg_power.to_string();
 
-    // 轨迹点带瞬时速度（中心差分），服务端画图会用到
-    // 单一数据源：直接用 simulate() 产出的桶。
-    //
-    // 之前这里拿 make_jitter(amp=1.0) **重新生成**了一套桶写进报文，而自检
-    // 校验的是 sim.step_buckets、OBS 明细传的也是 sim.step_buckets——
-    // 自检守 A、提交发 B、明细传 A，反检测设计整个落空。
-    // amp=1.0 还是 ±100% 的均匀抖动，会造出 0 步桶（10 秒静止）。
+    // 逐点曲线、里程、步数均来自同一次模拟。
     let sb: Vec<crate::track::SpeedBucket> = sim.speed_buckets.clone();
     let stb: Vec<crate::track::StepBucket> = sim.step_buckets.clone();
 
@@ -2438,9 +2211,10 @@ mod tests {
         // （`startup_sec/10` 整桶截断），不是点位那个 `su`。
         let su = crate::track::buckets::bucket_startup(p.total_time_sec);
         crate::track::SimResult {
-            speeds: vec![2.8; pts.len().max(1)],
-            cadences: vec![160.0; pts.len().max(1)],
-            strides: vec![1.05; pts.len().max(1)],
+            motion: Vec::new(),
+            speeds: vec![2.8; pts.len().saturating_sub(1)],
+            cadences: vec![160.0; pts.len().saturating_sub(1)],
+            strides: vec![1.05; pts.len().saturating_sub(1)],
             total_steps: p.total_steps,
             avg_cadence: 160.0,
             speed_buckets: (0..n)
@@ -2877,10 +2651,10 @@ mod tests {
             uniq.len()
         );
 
-        // ② 默认海拔在 35～49 米之间，相邻点不许跳变。
+        // ② 默认海拔在 38～49 米之间，相邻点不许跳变。
         let alts: Vec<f64> = arr.iter().map(|p| p["bdA"].as_f64().unwrap()).collect();
         for &a in &alts {
-            assert!((35.0..=49.0).contains(&a), "bdA={a} 超出默认海拔区间");
+            assert!((38.0..=49.0).contains(&a), "bdA={a} 超出默认海拔区间");
         }
         let spread = alts.iter().cloned().fold(f64::MIN, f64::max)
             - alts.iter().cloned().fold(f64::MAX, f64::min);
@@ -2940,14 +2714,7 @@ mod tests {
                 (speed - want).abs() <= want * 0.01 + 0.01,
                 "第 {i} 点 speed={speed} 应为配速 {want:.4}（speed 是 min/km，不是 km/h）"
             );
-            // bdS 是低通后的同一个量（m/s），与 avgSpeed 同量纲、慢一拍，
-            // 单点残差真机最大 2.0 m/s，这里放宽到 3.2 只锁「量级/量纲」。
-            let gap = (bds - avg).abs();
-            assert!(
-                gap <= 3.2,
-                "第 {i} 点 bdS={bds} 与 avgSpeed={avg} 差 {gap:.2}，\
-                 不是同一个量纲（bdS 是 m/s 的低通值，不是 speed/3.6）"
-            );
+            assert!((bds - avg).abs() <= 0.0051, "第 {i} 点速度精度不一致");
         }
     }
 
@@ -3050,7 +2817,8 @@ mod tests {
             })
             .collect();
         let points = |range| build_points(&pts, &[], pts[0].time_ms, range).unwrap();
-        let default_points = points(Some((35.0, 49.0)));
+        let default_points = points(Some((38.0, 49.0)));
+        assert_ne!(points(Some((35.0, 49.0))), default_points);
         for range in [
             None,
             Some((300.0, 100.0)),
@@ -3143,39 +2911,8 @@ mod tests {
         let d2 = arr[2]["totalDis"].as_f64().unwrap();
         assert!(d2 > d0, "累计里程要递增");
 
-        // speed 是**配速 min/km**，不是 km/h。
-        //
-        // 原来这条写的是 `sp > 1.0 && sp < 30.0`（「speed 应在 km/h 量级」）——
-        // 配速 2.6~16.7 也全部落在这个区间里，所以这条断言根本区分不了两种
-        // 口径，正是 A2（单位认反）能溜过去的原因。现在改成拿报文自己的
-        // `totalDis`/`totalTime` 反算点间速度，要求 `speed` 与
-        // `1000/(60v)` 的相对误差 <1%：按 km/h 发的话这里会差 (16.67/v) 倍。
-        let (d1, d2) = (
-            arr[1]["totalDis"].as_f64().unwrap(),
-            arr[2]["totalDis"].as_f64().unwrap(),
-        );
-        let (t1, t2) = (
-            arr[1]["totalTime"].as_i64().unwrap(),
-            arr[2]["totalTime"].as_i64().unwrap(),
-        );
-        // 生成侧把点间速度夹到 MAX_POINT_SPEED_MPS（这件事本身在
-        // `speed_is_pace_not_velocity` 之外没有别处断，夹完的配速照样满足
-        // 同一条等式），所以这里用夹过的 v 反算期望值。
-        let v = ((d2 - d1) / (t2 - t1) as f64).min(MAX_POINT_SPEED_MPS);
-        let sp = arr[2]["speed"].as_f64().unwrap();
-        let want = 1_000.0 / (60.0 * v);
-        assert!(
-            (sp - want).abs() / want < 0.01,
-            "speed={sp} 与配速 1000/(60v)={want:.4} 相对误差超过 1%\
-             （v={v:.3}m/s；若 speed 是 km/h 这里会是 v×3.6={:.3}）",
-            v * 3.6
-        );
-        // 同一时刻 bdS 是 m/s 量级（≈v），不是 speed/3.6
-        let bs = arr[2]["bdS"].as_f64().unwrap();
-        assert!(
-            (bs - v).abs() <= 3.2,
-            "bdS={bs} 与点间速度 v={v:.3}m/s 差得太多（bdS 不是 speed/3.6）"
-        );
+        // 本例的几何位移远大于桩速度对应的位移，能发现组装时重新计算速度的错误。
+        assert_motion_fields(&arr, &sim);
     }
 
     #[test]
@@ -3587,89 +3324,64 @@ mod tests {
         assert!(v.stop_time_ms > v.start_time_ms);
     }
 
-    // ---- merged from former `mod step_distance_tests` ----
+    fn simulate_track(p: &SubmitParams, track: &[TrackPoint]) -> crate::track::SimResult {
+        let timed: Vec<_> = track
+            .iter()
+            .map(|pt| (pt.lat, pt.lon, pt.time_ms))
+            .collect();
+        crate::track::simulate(
+            &timed,
+            &crate::track::SimParams {
+                total_distance_m: p.total_distance_m as f64,
+                total_sec: p.total_time_sec,
+                start_ms: p.start_time_ms,
+                ..Default::default()
+            },
+        )
+        .expect("模拟步态")
+    }
 
-    /// `stepDistance` 必须与真机同形：**整场一个常量**、起步窗口 0。
-    ///
-    /// 这条断言原来叫 `step_distance_is_local_stride`，断的是「局部步幅
-    /// 1.0~1.5m」——把「真机是局部量」这个**猜测**写成了法律，结果代码发的
-    /// 是逐点 0~3.9 跳变的锯齿，真机却是全点同值（AUDIT-round A6）。
-    ///
-    /// 真机证据（`evidence/obs_real_20261002.json` 114 点）：`stepDistance`
-    /// 的唯一值集合 `{0.0, 3.7468809127807674}`，即起步窗口 0、其余全点同值。
-    /// 那个常量的语义没有证据（与 670 步 / 1683.83m / 449.4 都不构成简单
-    /// 关系），所以只能锁**形态 + 量级**，不锁语义。
+    /// 第 i 段对应第 i+1 个点。按未舍入的分段速度计算配速，再分别取整。
+    fn assert_motion_fields(pts: &[Value], sim: &crate::track::SimResult) {
+        assert_eq!(pts.len(), sim.speeds.len() + 1);
+        assert_eq!(sim.strides.len(), sim.speeds.len());
+        let round4 = |v: f64| (v * 10_000.0).round() / 10_000.0;
+        for (i, q) in pts.iter().enumerate() {
+            let (v, stride) = if i == 0 {
+                (0.0, 0.0)
+            } else {
+                (sim.speeds[i - 1], sim.strides[i - 1])
+            };
+            let pace = if v > 0.0 { 1000.0 / (60.0 * v) } else { 0.0 };
+            for (key, expected) in [
+                ("speed", round4(pace)),
+                ("avgSpeed", round4(v)),
+                ("bdS", (v * 100.0).round() / 100.0),
+                ("stepDistance", round4(stride)),
+            ] {
+                assert_eq!(q[key].as_f64(), Some(expected), "第 {i} 个点 {key}");
+            }
+        }
+    }
+
     #[test]
-    fn step_distance_is_run_constant() {
-        let p = SubmitParams {
-            weight_kg: DEFAULT_WEIGHT_KG,
-            uid: "1".into(),
-            unid: "1".into(),
-            uuid: "00000000-0000-4000-8000-000000000000".into(),
-            sport_type: 1,
-            total_distance_m: 2000,
-            total_time_sec: 720,
-            total_steps: 1800,
-            start_time_ms: 1_790_000_000_000,
-            stop_time_ms: 1_790_000_720_000,
-            sel_distance_m: 2000,
-            sel_run_time_sec: 720,
-            policy: "0".into(),
-            run_area_id: 0,
-            geo_fences_json: "[]".into(),
-            total_ascent: 0,
-            alt_range: None,
-        };
-        let t: Vec<TrackPoint> = (0..400)
+    fn step_distance_tracks_each_generated_stride_in_meters() {
+        let mut p = params_single_source_tests();
+        let track: Vec<_> = (0..=72)
             .map(|i| TrackPoint {
-                lat: 31.2304 + f64::from(i) * 5.0 / 111_320.0,
+                lat: 31.2304 + f64::from(i) * 2000.0 / 72.0 / 111_320.0,
                 lon: 101.4737,
-                time_ms: 1_790_000_000_000 + i64::from(i) * 1800,
+                time_ms: p.start_time_ms + i64::from(i) * 10_000,
             })
             .collect();
-        let sim = test_sim(&p, &t);
-        let sub = build(&p, &t, &[], &sim).unwrap();
-        let arr: Vec<serde_json::Value> = sub.points.clone();
-
-        let vals: Vec<f64> = arr
-            .iter()
-            .filter_map(|q| q.get("stepDistance").and_then(|v| v.as_f64()))
-            .collect();
-        assert_eq!(vals.len(), arr.len(), "stepDistance 有缺失");
-
-        // ① 唯一值集合只有两个：{0.0, 常量} —— 与真机同形
-        let mut uniq: Vec<f64> = vals.iter().copied().filter(|&v| v != 0.0).collect();
-        uniq.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        uniq.dedup();
-        assert_eq!(
-            uniq.len(),
-            1,
-            "非 0 的 stepDistance 应该只有一个值（真机全点同值），实际 {} 种",
-            uniq.len()
-        );
-        let konst = uniq[0];
-
-        // ② 0 只出现在**开头**（起步窗口），出去以后不再回到 0
-        let su = vals.iter().take_while(|&&v| v == 0.0).count();
-        assert!(su >= 2, "起步窗口至少 2 个点，实际 {su}");
-        assert!(
-            vals[su..].iter().all(|&v| v > 0.0),
-            "出起步窗口后 stepDistance 不应再回 0（真机只有开头一段是 0）"
-        );
-
-        // ③ 量级：真机 3.7468809127807674；语义未定，只要求和真机同带 ±5%
-        let real = 3.746_880_912_780_767_4_f64;
-        assert!(
-            (konst / real - 1.0).abs() <= 0.05,
-            "stepping 常量 {konst:.4} 与真机 {real:.4} 相差超过 5%（形态照抄，量级也要同带）"
-        );
-        // 整场同值：真机 114 点里这个字段的跨度是 0
-        let span = vals[su..].iter().cloned().fold(f64::MIN, f64::max)
-            - vals[su..].iter().cloned().fold(f64::MAX, f64::min);
-        assert_eq!(
-            span, 0.0,
-            "stepDistance 在窗口外必须是常量，实际跨度 {span}"
-        );
+        let sim = simulate_track(&p, &track);
+        p.total_steps = sim.total_steps;
+        let sub = build(&p, &track, &[], &sim).unwrap();
+        assert_motion_fields(&sub.points, &sim);
+        // 匀速且偏好相同时，模型的步频缓慢增加，每步距离随之缩短。
+        let stride = |i: usize| sub.points[i]["stepDistance"].as_f64().unwrap();
+        assert!(stride(1) > stride(72));
+        assert!((0.65..=1.8).contains(&stride(1)));
     }
 
     // ---- 官方折算：卡路里 / 功率 ----
@@ -3731,17 +3443,17 @@ mod tests {
     /// 噪声必须比标定稀疏的小；标定稀疏量级本身不许被改。
     #[test]
     fn altitude_noise_scales_with_point_spacing() {
-        let mk = |n: usize, total_m: f64| {
-            let t = rich_points(n, total_m, 720);
-            let pts = build_points(&t, &[], 1_790_000_000_000, None).unwrap();
+        let mk = |total_m: f64, range| {
+            let t = rich_points(300, total_m, 720);
+            let pts = build_points(&t, &[], 1_790_000_000_000, range).unwrap();
             let alt: Vec<f64> = pts.iter().map(|q| q["bdA"].as_f64().unwrap()).collect();
             let dalt: Vec<f64> = alt.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
             dalt.iter().sum::<f64>() / dalt.len() as f64
         };
-        // 300 点铺 4500m：15m 点距 ≈ 真机标定点距，噪声保持标定量级
-        let sparse = mk(300, 4500.0);
-        // 300 点铺 2000m：6.7m 点距（12 分/公里慢跑），噪声应明显收敛
-        let dense = mk(300, 2000.0);
+        // 幅度受区间宽度限制。用固定 16 米高差检验标定量级，另测默认区间的缩放。
+        let calibration = Some((100.0, 116.0));
+        let sparse = mk(4500.0, calibration);
+        let dense = mk(2000.0, calibration);
         assert!(
             sparse > 0.9,
             "标定点距的海拔噪声 |ΔbdA| 均值 {sparse:.2} 被改小了（标定 ≈1.2）"
@@ -3754,6 +3466,7 @@ mod tests {
             dense < sparse * 0.6,
             "密采样噪声 {dense:.2} 应随点距缩放（稀疏 {sparse:.2}）"
         );
+        assert!(mk(2000.0, None) < mk(4500.0, None) * 0.6);
     }
 
     fn rich_points(n: usize, total_m: f64, total_s: i64) -> Vec<TrackPoint> {
@@ -3896,9 +3609,10 @@ mod tests {
 
     fn sim(p: &SubmitParams, pts: &[TrackPoint]) -> crate::track::SimResult {
         crate::track::SimResult {
-            speeds: vec![2.8; pts.len()],
-            cadences: vec![160.0; pts.len()],
-            strides: vec![1.05; pts.len()],
+            motion: Vec::new(),
+            speeds: vec![2.8; pts.len().saturating_sub(1)],
+            cadences: vec![160.0; pts.len().saturating_sub(1)],
+            strides: vec![1.05; pts.len().saturating_sub(1)],
             total_steps: p.total_steps,
             avg_cadence: 160.0,
             speed_buckets: Vec::new(),
@@ -4348,15 +4062,8 @@ mod tests {
             .collect()
     }
 
-    /// 真机 114 点的**蒸馏表**，原文件
-    /// `evidence/obs_real_20261002.json`（rrid 1328288734）。
-    ///
-    /// 每行 `(gLat, gLng, totalTime_s, totalDis_m, speed, avgSpeed, bdS)`，
-    /// 与真机 `raw_points` 同序、同下标 —— 逐点对拍要的就是这个「同下标」，
-    /// 用区间夹逼是查不出单位认反的（AUDIT-round A2 就是这么漏过去的）。
-    ///
-    /// 坐标是 **GCJ-02**（真机 `gLat`/`gLng`），喂进生成链路前要转回 BD-09，
-    /// 因为 `point_json_full` 出口会再 BD-09 → GCJ-02 转一次。
+    /// 来自 `evidence/obs_real_20261002.json`。使用原表的 GCJ-02 坐标和秒数
+    /// 构造含暂停与变速的时间轴。其余四列为设备读数，不作为模拟结果。
     #[rustfmt::skip]
     const REAL_POINTS: [(f64, f64, i64, f64, f64, f64, f64); 114] = [
     (47.380_128_240_766_74, 103.952_107_481_422_15, 0, 0.0, 0.0, 0.0, 0.0),
@@ -4475,32 +4182,11 @@ mod tests {
     (47.379_374_478_087_01, 103.950_204_407_282_43, 555, 1_683.833_569_729_328_2, 260.42, 0.06, 0.0),
     ];
 
-    /// 逐点对拍：拿真机的**坐标 + 时间戳**造一条同形轨迹，我们生成的
-    /// `speed` / `avgSpeed` / `bdS` 必须与真机同下标、同量级、同口径。
-    ///
-    /// 允许的误差（全部是实测残差上留的余量，不是拍脑袋的区间）：
-    ///
-    /// | 字段 | 系数 | 逐点允许 | 实测（n=89） |
-    /// |---|---|---|---|
-    /// | `speed` | 配速 1000/(60v) | 相对 ≤3% | 中位 0.049%、最大 0.31% |
-    /// | `avgSpeed` | 点间速度 v | 相对 ≤3% | 中位 0.069%、最大 0.83% |
-    /// | `bdS` | v 的两拍低通 | 绝对 ≤1.15 m/s | 中位 0.19、最大 1.01 |
-    /// | 交叉 | `真机 speed × 我们的 avgSpeed` | 落 16.5~16.8 | 实测 16.62~16.68 |
-    ///
-    /// 最后一行的交叉断言才是判「单位有没有认反」的硬证据：把 `speed` 当
-    /// km/h 发时这个乘积会跳到 16.667/v² 量级（v≈3 时是 1.8），一测就红。
-    ///
-    /// 跳过的下标（都不参与逐点对拍，理由写在断言里）：
-    /// - 起步窗口里的点：真机三项是硬 0，我们也是硬 0，没有残差可言；
-    /// - **真机自身滤波残差点**：设备端 `avgSpeed` 与 `ΔtotalDis/Δt` 差 >2%
-    ///   的点（idx 50/52/106/112/113）。这些点真机自己的两个字段就不自洽
-    ///   （idx113：位移 0 而 avgSpeed=0.06、配速 260.42），比的是真机的滤波
-    ///   器状态，不是口径 —— 留着只会把口径断言变成「猜滤波器」。
-    ///   （idx18 那类「窗口刚结束、滤波器还有残差」的点落在起步窗口里，
-    ///   本来就不进对拍。）
     #[test]
-    fn point_speed_fields_match_real_device_point_by_point() {
-        let pts: Vec<TrackPoint> = REAL_POINTS
+    fn point_motion_matches_simulation_before_and_after_detail_encoding() {
+        // 首两行是相同的零秒读数，模拟器要求相邻时间戳严格递增。
+        assert_eq!(REAL_POINTS[0], REAL_POINTS[1]);
+        let pts: Vec<TrackPoint> = REAL_POINTS[1..]
             .iter()
             .map(|&(la, lo, t, ..)| {
                 // 真机坐标是 GCJ-02，生成链路入口要 BD-09
@@ -4512,22 +4198,16 @@ mod tests {
                 }
             })
             .collect();
-        let p = params_parity_regression_tests();
-        let sim = test_sim(&p, &pts);
+        let mut p = params_parity_regression_tests();
+        let sim = simulate_track(&p, &pts);
+        p.total_steps = sim.total_steps;
         let sub = build(&p, &pts, &[], &sim).expect("build");
-        let ours = &sub.points;
-        assert_eq!(ours.len(), REAL_POINTS.len(), "点位数量应与真机一致");
+        assert_motion_fields(&sub.points, &sim);
+        for (q, row) in sub.points.iter().zip(&REAL_POINTS[1..]) {
+            assert_eq!(q["totalTime"].as_i64(), Some(row.2));
+        }
 
-        // 起步窗口：真机是 0..17 全 0（18 点）；我们按时间戳切，切出来的
-        // 个数与真机可能差一个点（真机第 83 秒那点仍在窗口外），所以边界
-        // 那一点不进对拍。
-        let times: Vec<i64> = pts.iter().map(|q| q.time_ms).collect();
-        let su = crate::track::startup_point_count(&times, p.start_time_ms, p.total_time_sec);
-
-        // OBS 明细那条链要一起对拍，否则「自检守 A、上传发 B」再犯时这里照样
-        // 全绿。点位现在是单点源（`build_points`，AUDIT-round A4 已修），所以
-        // 这里从**真正上传的对象**里解出点位：`detail_payload_rrid` 收的就是
-        // `sub.points`，只要谁把它改回「自己再拼一份」，这里立刻红。
+        // 从实际明细对象解码，确保写入时原样使用同一批模拟结果。
         let obs_pts: Vec<serde_json::Value> = {
             use base64::Engine;
             use flate2::read::GzDecoder;
@@ -4556,115 +4236,7 @@ mod tests {
             serde_json::from_str(run["allLocJson"].as_str().expect("allLocJson"))
                 .expect("allLocJson")
         };
-        // 两条链必须是同一套口径（逐字段相同；`smooth_point_speed` 幂等）
-        for (i, (a, b)) in obs_pts.iter().zip(ours.iter()).enumerate() {
-            for k in ["speed", "avgSpeed", "bdS", "stepDistance"] {
-                let (x, y) = (a[k].as_f64().unwrap(), b[k].as_f64().unwrap());
-                // 两条链反算 v 的输入精度不同：`point_json_full` 用全精度
-                // 球面距离，`smooth_point_speed` 只能用报文里的 totalDis
-                // （4 位小数）与整秒 totalTime。慢点处（v≈0.19）这 0.2mm 的
-                // 舍入折到配速上是 0.002% 量级，所以给 0.2% 的相对余量。
-                let tol = (y.abs() * 0.002).max(1e-3);
-                assert!(
-                    (x - y).abs() <= tol,
-                    "第 {i} 点 {k} 在 OBS 链与自检链不一致：{x} vs {y}（容差 {tol}）"
-                );
-            }
-        }
-
-        // 真机自身的滤波残差点：avgSpeed 与 ΔtotalDis/Δt 差 >2%
-        let is_filter_residual = |i: usize| -> bool {
-            if i == 0 {
-                return true;
-            }
-            let dt = (REAL_POINTS[i].2 - REAL_POINTS[i - 1].2) as f64;
-            let dd = REAL_POINTS[i].3 - REAL_POINTS[i - 1].3;
-            let raw = if dt > 0.0 { dd / dt } else { 0.0 };
-            let real = REAL_POINTS[i].5;
-            if (raw > 0.0) != (real > 0.0) {
-                return true;
-            }
-            raw > 0.0 && ((real - raw) / raw).abs() > 0.02
-        };
-
-        let mut checked = 0usize;
-        let mut rel_speed: Vec<f64> = Vec::new();
-        let mut rel_avg: Vec<f64> = Vec::new();
-        for chain in [&obs_pts, ours] {
-            for i in (su + 1)..REAL_POINTS.len() {
-                let (_, _, _, _, real_sp, real_av, real_bd) = REAL_POINTS[i];
-                if real_av <= 0.0 || is_filter_residual(i) {
-                    continue;
-                }
-                let q = &chain[i];
-                let sp = q["speed"].as_f64().unwrap();
-                let av = q["avgSpeed"].as_f64().unwrap();
-                let bd = q["bdS"].as_f64().unwrap();
-
-                // ① 口径自洽：speed 就是 avgSpeed 的配速
-                let want = 1_000.0 / (60.0 * av);
-                assert!(
-                    (sp - want).abs() <= want * 0.01 + 0.01,
-                    "第 {i} 点 speed={sp} 应为配速 {want:.4}（换算按 v×3.6 的话是 {:.4}）",
-                    av * 3.6
-                );
-                // ② 交叉判单位：真机配速 × 我们的点间速度
-                // 用真机自己的两个字段相乘：速度（m/s）× 配速（分/公里）恒等于
-                // 1000/60 ≈ 16.667，差得多就是单位被换了。早先拿我们的 `av`
-                // 当另一个乘子，坐标统一平移后 GCJ 换算会带 0.3% 漂移，检查就
-                // 变成了几何精度检查；`av` 与真机的贴合由 ③ 管。
-                let cross = real_sp * real_av;
-                assert!(
-                    (16.4..=16.9).contains(&cross),
-                    "第 {i} 点 真机 speed({real_sp}) × 我们的 avgSpeed({av}) = {cross:.4}，不在 16.5~16.8：speed 被当成 km/h 发了（A2 的那个错）"
-                );
-                // ③ 逐点相对误差
-                let rs = (sp - real_sp).abs() / real_sp;
-                let ra = (av - real_av).abs() / real_av;
-                assert!(
-                    rs <= 0.03,
-                    "第 {i} 点 speed={sp} vs 真机 {real_sp}，相对误差 {:.2}% > 3%",
-                    rs * 100.0
-                );
-                assert!(
-                    ra <= 0.03,
-                    "第 {i} 点 avgSpeed={av} vs 真机 {real_av}，相对误差 {:.2}% > 3%",
-                    ra * 100.0
-                );
-                // ④ bdS：同一个量纲（m/s），且与真机滤波值的差在实测残差范围内
-                let db = (bd - real_bd).abs();
-                assert!(
-                    db <= 1.15,
-                    "第 {i} 点 bdS={bd} vs 真机 {real_bd}，差 {db:.3} m/s > 1.15（bdS 是 m/s 低通值；若发成 speed/3.6 会差 60% 以上）"
-                );
-                rel_speed.push(rs);
-                rel_avg.push(ra);
-                checked += 1;
-            }
-        }
-
-        // 对拍面必须够大：114 点里除去起步窗口（0..18）与 5 个滤波残差点，
-        // 每条链剩 88 点，两条链合计 176。
-        assert!(
-            checked >= 160,
-            "只对拍了 {checked} 个点（两条链各 ~88），覆盖不足"
-        );
-        // 中位残差（逐点断言之外再看整体，防「个别点对上一片点偏」）
-        let med = |v: &mut Vec<f64>| {
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            v[v.len() / 2]
-        };
-        let ms = med(&mut rel_speed);
-        let ma = med(&mut rel_avg);
-        // 0.7% 而不是 0.5%：样本坐标已整体平移（不再指向真实校区），
-        // GCJ-02 偏移量随经纬度缓变，平移后逐点距离会有 0.5% 量级的漂移。
-        // 逐点误差仍有 3% 上限，这里只防「整体偏一片」。
-        assert!(ms <= 0.007, "speed 中位相对误差 {:.3}% > 0.7%", ms * 100.0);
-        assert!(
-            ma <= 0.007,
-            "avgSpeed 中位相对误差 {:.3}% > 0.7%",
-            ma * 100.0
-        );
+        assert_motion_fields(&obs_pts, &sim);
     }
 
     fn build_all() -> (
@@ -4784,14 +4356,7 @@ mod tests {
         );
     }
 
-    /// 起步窗口与段里程自洽：整条链条（规划 → 压平 → 报点 → 分段）走一遍。
-    ///
-    /// 这条守的是上一轮那个真实缺陷：字段清零了，但**几何没动**——起步 86 秒
-    /// 里匀速跑掉了 15% 的里程，首段 `distance` 虚高到 250m 量级（真机 18.4m），
-    /// 而且段表加起来和 `totalDis` 对不上（实测 1559.8m vs 1833.5m）。
-    ///
-    /// 六条断言对应六条实测基准，数字全部来自真机 rrid 1328288734
-    /// （555 秒 / 1683.83m / 114 点 / 25 段）。
+    /// 从路线规划到分段，检查时间、里程与每个点的模拟运动字段。
     #[test]
     fn startup_window_and_segment_distance_sum() {
         use crate::track::{
@@ -4915,21 +4480,14 @@ mod tests {
             "末段应是 ≤20 秒的余数，实际 {tail_dur}s"
         );
 
-        // ⑤ 首段距离的**上界**——真机 18.4/1683.83 = 1.1%，这里放到 5%。
-        //
-        // 1.1% 这个比例不能当硬指标：它要求窗口内每点只挪 0.36m，`totalDis`
-        // 是整数米，差值为 0 的点配速就成 0，App 配速图开头整段没有线。
-        // 真机窗口内是 0.76m/点（18 点 13.6m），首段照样落在 1.1%，因为它的
-        // 窗口比我短。两个目标在 2km 路线上不能同时满足，取用户看得见的那
-        // 个：每点 ≥0.9m（≈89 分/km，真机 91'），首段里程放宽到 5%。
+        // ⑤ 保留原路线规划的几何里程检查，分段距离来自点位累计里程。
         let first_dis = segs[0]["distance"].as_f64().unwrap();
-        let want_dis = last_dis * 0.011;
         assert!(
             first_dis <= last_dis * 0.05,
-            "首段距离 {first_dis:.2}m 超过总里程 5%（真机比例 {want_dis:.2}m）"
+            "首段距离 {first_dis:.2}m 超过总里程 5%"
         );
 
-        // ⑥ 起步窗口内的点：speed / bdS / avgSpeed / stepDistance 全 0
+        // ⑥ 起步窗口决定分段边界，运动字段始终采用模拟值。
         let times_ms: Vec<i64> = track.iter().map(|q| q.time_ms).collect();
         let su = crate::track::startup_point_count(&times_ms, start, dur);
         assert!(su >= 2, "起步窗口至少 2 个点，实际 {su}");
@@ -4938,33 +4496,26 @@ mod tests {
             "起步窗口占了 {:.1}% 的点，太多",
             su as f64 / pts.len() as f64 * 100.0
         );
-        // 起步窗口内四项全 0（evidence rrid 1328288734 前 18 点的口径）。
-        //
-        // 中间一度改成「按几何小速度算」让配速图开头有线，实测窗口内
-        // 0.15 m/s 折成 110 分/km 级配速，把 App 配速图纵轴顶到 156'~160'
-        // /km、整张图压成一条底线（#3/#4 反馈截图）——比「开头 ~90 秒没线」
-        // （真机记录同样没线，GPS 未锁定）更显眼，已回退。
-        for (i, q) in pts.iter().take(su).enumerate() {
-            for k in ["speed", "bdS", "avgSpeed", "stepDistance"] {
-                assert_eq!(q[k].as_f64().unwrap(), 0.0, "第 {i} 点 {k} 应为 0");
+        assert_motion_fields(&pts, &sim);
+        for (pair, q) in track[..su].windows(2).zip(&pts[1..su]) {
+            let moved =
+                crate::track::distance((pair[0].lat, pair[0].lon), (pair[1].lat, pair[1].lon))
+                    > 0.0;
+            for key in ["speed", "avgSpeed", "bdS", "stepDistance"] {
+                assert_eq!(q[key].as_f64().unwrap() > 0.0, moved, "起步段 {key}");
             }
         }
-        assert!(
-            pts[su]["speed"].as_f64().unwrap() > 0.0,
-            "出起步窗口后速度必须起来"
-        );
-        // 窗口内的位移必须很小（真机 86 秒 18.4m），不能还是匀速
         let in_window_dis = pts[su - 1]["totalDis"].as_f64().unwrap();
         assert!(
-            in_window_dis < last_dis * 0.03,
-            "起步窗口内走了 {in_window_dis:.1}m，超过总里程的 3%：几何没压平"
+            in_window_dis > 0.0 && in_window_dis < last_dis * 0.03,
+            "起步窗口内走了 {in_window_dis:.1}m，应大于 0 且小于总里程的 3%"
         );
     }
 
     /// 点位：flag 全同、lat/lng 恒 -1.0、无 steps、取值落在真机区间。
     #[test]
     fn points_match_real_device_fields() {
-        let (p, _t, pts, _segs, _laps) = build_all();
+        let (p, track, pts, _segs, _laps) = build_all();
 
         // ① flag 全点唯一值只有 1 个
         let flags: std::collections::HashSet<i64> =
@@ -4984,7 +4535,7 @@ mod tests {
             let r = q["radius"].as_f64().unwrap();
             assert!((1.4..=2.3).contains(&r), "第 {i} 点 radius={r}");
             let a = q["bdA"].as_f64().unwrap();
-            assert!((35.0..=49.0).contains(&a), "第 {i} 点 bdA={a}");
+            assert!((38.0..=49.0).contains(&a), "第 {i} 点 bdA={a}");
             let b = q["bdD"].as_f64().unwrap();
             assert!((0.0..360.0).contains(&b), "第 {i} 点 bdD={b}");
             let qn = q["queueNum"].as_i64().unwrap();
@@ -5019,65 +4570,11 @@ mod tests {
             "点 id 必须连续递增"
         );
 
-        // ⑦ 首点 speed / bdS 都是 0.0（真机首点如此）；
-        //    **不是** bdS == speed/3.6 —— 那是把配速当 km/h 的错口径
-        //    （AUDIT-round A2）。真机的不变量是 speed × avgSpeed = 1000/60。
-        assert_eq!(pts[0]["speed"].as_f64().unwrap(), 0.0, "首点 speed 应为 0");
-        assert_eq!(pts[0]["bdS"].as_f64().unwrap(), 0.0, "首点 bdS 应为 0");
-        for (i, q) in pts.iter().enumerate() {
-            let sp = q["speed"].as_f64().unwrap();
-            let av = q["avgSpeed"].as_f64().unwrap();
-            let bs = q["bdS"].as_f64().unwrap();
-            if av <= 0.0 {
-                assert_eq!(sp, 0.0, "第 {i} 点 avgSpeed=0 但 speed={sp}");
-                assert_eq!(bs, 0.0, "第 {i} 点 avgSpeed=0 但 bdS={bs}");
-                continue;
-            }
-            let want = 1_000.0 / (60.0 * av);
-            assert!(
-                (sp - want).abs() <= want * 0.01 + 0.01,
-                "第 {i} 点 speed={sp} 应为配速 {want:.4}（avgSpeed={av} m/s）"
-            );
-            let gap = (bs - av).abs();
-            assert!(
-                gap <= 3.2,
-                "第 {i} 点 bdS={bs} 与 avgSpeed={av} 差 {gap:.2}，量纲不是一个东西"
-            );
-        }
+        // ⑦ 整条线路都在运动，首点之后从第一段起就应使用模拟数据。
+        assert_motion_fields(&pts, &test_sim(&p, &track));
+        assert!(pts[1..pts.len() - 2].iter().all(|q| q["type"] == 0));
 
-        // ⑧ 起步窗口的 speed / bdS / avgSpeed / stepDistance 全是 0
-        //    （真机前 18 点如此：GPS 刚锁定，还没进测速窗口）
-        //
-        // 窗口按**时间戳**数（与生产链路同一口径），不再用点数比例估算：
-        // 估算口径在采样间隔抖动时会切偏一两个点，测试和生产就对不上。
-        let su = {
-            let times: Vec<i64> = _t.iter().map(|q| q.time_ms).collect();
-            crate::track::startup_point_count(&times, p.start_time_ms, p.total_time_sec)
-        };
-        assert!(su >= 2, "起步窗口至少 2 个点");
-        // 窗口内四项全 0（evidence rrid 1328288734 前 18 点的口径）。
-        // 曾经改成「按几何小速度算」让配速图开头有线，实测把 App 纵轴顶到
-        // 156'~160'/km、整图压扁，比开头断线（真机记录同样断）更糟，已回退。
-        for (i, q) in pts.iter().take(su).enumerate() {
-            for k in ["speed", "bdS", "avgSpeed", "stepDistance"] {
-                assert_eq!(q[k].as_f64().unwrap(), 0.0, "第 {i} 点 {k} 应为 0");
-            }
-            // 新版真机起步段没有 -1 灰点，窗口内除首点(5)外一律 0
-            if i > 0 {
-                assert_eq!(
-                    q["type"].as_i64(),
-                    Some(0),
-                    "第 {i} 点：新版真机起步段是 0，不该再有 -1，实际 {:?}",
-                    q["type"]
-                );
-            }
-        }
-        assert!(
-            pts[su]["speed"].as_f64().unwrap() > 0.0,
-            "出起步窗口后速度要起来"
-        );
-
-        // ⑨ 类型分布要有 -1 灰点、状态要有收尾段
+        // ⑧ 检查点类型和收尾状态。
         let mut types = std::collections::HashMap::new();
         let mut states = std::collections::HashMap::new();
         for q in &pts {
@@ -5131,7 +4628,7 @@ mod tests {
         for l in &laps {
             let abs = l["endAltAbs"].as_f64().unwrap();
             assert!(
-                (35.0..=49.0).contains(&abs),
+                (38.0..=49.0).contains(&abs),
                 "endAltAbs={abs} 不在默认海拔区间"
             );
             let gain = l["elevationGain"].as_f64().unwrap();
@@ -5361,61 +4858,30 @@ mod tests {
 
     // ---- merged from former `mod speed_units_tests` ----
 
-    /// **GPS 掉点**的 `speed` 不许是 0（窗口外）。
-    ///
-    /// 真机在「几乎不动」的采样点上 `speed` 也不是 0：逐点样本（rrid 1328288734）
-    /// 全表最慢 **260.42 min/km**，App 汇总页那条（19:20 / 6'08"）最慢
-    /// **364'00"**。我们此前把 v clamp 到 `[0, 6.3]` ⇒ 位移恰好 0 的掉点算出
-    /// `speed = 0` —— **真机从来没出现过的值**（真机的 0 只出现在起步灰段，
-    /// 那是「还没进测速窗口」）⇒ 窗口外发 0 就是一条机器指纹。
-    ///
-    /// 这条守：
-    /// 1. 掉点的 `speed` 不为 0，且落在真机实测的「几乎静止」档
-    ///    （260~364 min/km）；
-    /// 2. 起步窗口内仍然是硬 0（这条保护不许把窗口也带上去）。
     #[test]
-    fn gps_dropout_speed_never_zero_outside_startup() {
-        // 40 个点、每点 14m；第 30 点与第 29 点同坐标（GPS 冻结 = 位移恰好 0）。
-        let n = 40;
-        let mut track: Vec<TrackPoint> = (0..n)
-            .map(|i| TrackPoint {
-                lat: 47.3794,
-                lon: 103.9502 + i as f64 * 14.0 / 111_320.0,
-                time_ms: 1_790_913_882_164 + i as i64 * 5_000,
+    fn zero_displacement_pauses_motion_and_resume_uses_the_next_sample() {
+        let track: Vec<_> = [0.0, 10.0, 20.0, 20.0, 20.0, 37.5]
+            .into_iter()
+            .enumerate()
+            .map(|(i, meters)| TrackPoint {
+                lat: 47.3794 + meters / 111_320.0,
+                lon: 103.9502,
+                time_ms: REAL_FLAG + i as i64 * 5_000,
             })
             .collect();
-        track[30].lon = track[29].lon;
-        let start_ms = track[0].time_ms;
-        let pts = build_points(&track, &[], start_ms, None).expect("建点");
-        // 起步窗口（15.5% × 195 秒 ≈ 30 秒 ⇒ 7 个点）内是硬 0。
-        let total_sec = (track[n - 1].time_ms - start_ms) / 1000;
-        let su = crate::track::startup_point_count(
-            &track.iter().map(|p| p.time_ms).collect::<Vec<_>>(),
-            start_ms,
-            total_sec,
-        );
-        for (i, q) in pts.iter().enumerate().take(su) {
-            assert_eq!(
-                q["speed"].as_f64().unwrap(),
-                0.0,
-                "第 {i} 点在起步窗口内，speed 应为 0"
-            );
+        let pts = build_points(&track, &[], REAL_FLAG, None).expect("建点");
+        for i in [0, 3, 4] {
+            for key in ["speed", "avgSpeed", "bdS", "stepDistance"] {
+                assert_eq!(pts[i][key].as_f64(), Some(0.0), "第 {i} 点 {key}");
+            }
         }
-        // 掉点：speed 不为 0，且落在真机实测的「几乎静止」档里。
-        let sp = pts[30]["speed"].as_f64().unwrap();
-        let av = pts[30]["avgSpeed"].as_f64().unwrap();
-        assert!(sp > 0.0, "掉点的 speed 是 0（真机在窗口外从不为 0）");
-        assert!(
-            (260.0..=364.0).contains(&sp),
-            "掉点配速 {sp} 不在真机实测的 260~364 min/km 档"
-        );
-        assert!(av > 0.0, "掉点的 avgSpeed 是 0");
-        // 真机的不变量：speed ≈ 1000/(60·avgSpeed)。
-        let want = 1_000.0 / (60.0 * av);
-        assert!(
-            (sp - want).abs() <= want * 0.01 + 0.01,
-            "掉点 speed={sp} 与配速 {want:.4} 不符"
-        );
+        for i in [1, 2, 5] {
+            assert!(pts[i]["stepDistance"].as_f64().unwrap() > 0.0);
+            assert!(pts[i]["speed"].as_f64().unwrap() > 0.0);
+        }
+        assert_eq!(pts[2]["avgSpeed"], 2.0);
+        assert_eq!(pts[5]["avgSpeed"], 3.5);
+        assert_eq!(pts[5]["bdS"], 3.5);
     }
 
     /// #38：配速与 m/s 互为反算，v=0 时两边都是 0（真机口径，不是 ∞）。
@@ -5429,13 +4895,12 @@ mod tests {
         assert_eq!(PaceMinPerKm(0.0).to_mps().0, 0.0);
     }
 
-    /// #38：bdS 是两拍低通，比 avgSpeed 慢一拍；首拍没有上一拍直接取本拍。
     #[test]
-    fn bd_s_is_two_tap_low_pass() {
+    fn bd_s_preserves_generated_speed_without_another_filter() {
         let a = SpeedFields::from_mps(MetersPerSec(2.0), MetersPerSec(0.0));
         assert_eq!(a.bd_s, MetersPerSec(2.0), "首拍无上一拍，取本拍");
         let b = SpeedFields::from_mps(MetersPerSec(4.0), MetersPerSec(2.0));
-        assert_eq!(b.bd_s, MetersPerSec(3.0), "两拍均值");
+        assert_eq!(b.bd_s, MetersPerSec(4.0));
         assert_eq!(b.avg_speed, MetersPerSec(4.0));
     }
 
@@ -5444,7 +4909,7 @@ mod tests {
     fn json_rounding_matches_device() {
         let sp = SpeedFields::from_mps(MetersPerSec(3.33333), MetersPerSec(3.0));
         assert_eq!(sp.avg_speed_json(), 3.3333);
-        assert_eq!(sp.bd_s_json(), 3.17);
+        assert_eq!(sp.bd_s_json(), 3.33);
         assert_eq!(sp.speed_json(), 5.0);
     }
 

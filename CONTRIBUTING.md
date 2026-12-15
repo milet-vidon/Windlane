@@ -4,7 +4,7 @@
 
 - `src/main.rs` 只负责进程入口，`src/cli/args.rs` 解析命令，`src/cli/mod.rs` 调度执行。命令行交互与报表分别在 `terminal.rs` 和 `reports.rs`。
 - `src/web/listener.rs` 管理本机监听，`gateway.rs` 统一检查访问权限与请求来源，`dispatch.rs` 分派路由，`routes/` 负责具体处理。
-- `modules/settings` 与 `modules/protocol` 是两个独立的 Rust 工作区成员。原有的 `PACE_*`、本机目录及存储键用于兼容旧版本。
+- `modules/settings`、`modules/protocol` 和 `modules/run-metrics` 分别负责设置、协议与步态模拟。原有的 `PACE_*`、本机目录及存储键用于兼容旧版本。
 
 
 - `console/src/index.html` 管理页面外壳，`sections/` 存放登录、规划面板、记录、地图、弹窗和 SVG 图标。
@@ -52,7 +52,7 @@ python3 -B tools/check_release_privacy.py
 
 ### 发布版本与许可
 
-对外版本、Cargo 和前端包版本均为 `1.0.4`。发布前运行 `python3 tools/package_release.py version --tag v1.0.4`，核对标签与应用显示一致。Debian 版本保留 epoch `1:`，以便覆盖升级此前发布的包。
+对外版本、Cargo 和前端包版本均为 `1.0.5`。发布前运行 `python3 tools/package_release.py version --tag v1.0.5`，核对标签与应用显示一致。Debian 版本保留 epoch `1:`，以便覆盖升级此前发布的包。
 
 依赖变更后在已下载各目标依赖的环境中运行 `python3 tools/bundled_licenses.py`，再执行 `node console/build.mjs` 生成应用内声明。发布前用 `python3 tools/bundled_licenses.py --check` 校验，并人工复核没有独立许可文件的条目。
 

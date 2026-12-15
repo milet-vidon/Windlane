@@ -63,26 +63,16 @@ pub use kinematics::{
 };
 pub use planner::{Checkpoint, PlanRequest, PlanResult, TrackPoint, assign_times, plan};
 pub use preflight::{Check, Issue, Level, Report, inspect, inspect_at};
-pub use simulate::{SimParams, SimResult, retime, simulate, validate};
+pub use simulate::{MotionTotal, SimParams, SimResult, retime, simulate, validate};
 pub use stadium::{
     OvalSpec, StadiumSpec, campus_oval_track, lane_radius, lap_length, looks_like_stadium,
     random_oval, stadium_track,
 };
 
-/// 起步漂移段占全程的比例。
-///
-/// 真机样本 `evidence/obs_real_20261002.json`（114 点 / 555 秒 / 1683.8m）：
-/// 前 18 个采样点（15.79%）、前 86 秒（15.50%）里 `totalDis` / `totalTime`
-/// 恒为 0，`speed` / `bdS` / `avgSpeed` 全 0，`type` 是 7 / 5 / -1 这类灰点，
-/// `bdA` / `bdD` 冻结不动——GPS 刚锁定，位移小于过滤阈值，App 把这些点当
-/// 「原地」处理。`segment_json` 首段 86 秒只有 18.4m 也是这个原因。
-///
-/// 点、段、桶三条链都用这一个比例切「起步窗口」，避免三处各写一套阈值
-/// 又互相错位。
-///
-/// 取 0.155 而不是 0.15：真机首段 86 秒 ÷ 555 秒 = 15.50%，按 0.15 切会
-/// 得到 83 秒，比真机短 3 秒；`segment_json` 首段时长是这个比例唯一露在
-/// 报文上的地方，差 3 秒就是差一整个 20 秒窗口的边。
+/// 与 `run-metrics` 生成示例一致，每次平滑的时间窗口（秒）。
+pub(super) const GAIT_WINDOW_S: f64 = 30.0;
+
+/// 起步窗口占总时长的比例。速度目标、分段和桶的时间分界共用此值。
 pub const STARTUP_RATIO: f64 = 0.155;
 
 /// 起步窗口的秒数（`segment_json` 首段时长、速度/步频桶的 state 分界）。
@@ -94,28 +84,7 @@ pub fn startup_sec(total_sec: i64) -> i64 {
     ((total_sec as f64 * STARTUP_RATIO).round() as i64).clamp(5, total_sec / 2)
 }
 
-/// **真机**起步窗口吃掉的里程占全程的比例（1.1%）。
-///
-/// 时间窗口占 15.5%，但里程窗口只有 1.1%——真机 rrid 1328288734（555 秒 /
-/// 1683.83m / 114 点）首段 86 秒只走了 18.4m，`18.4 / 1683.83 = 1.093%`，
-/// 第 88 秒之后才进入 3~3.7 m/s 的正常配速。
-///
-/// 早先只把起步窗口的字段清零（speed / bdS / avgSpeed / stepDistance = 0），
-/// 轨迹本身仍然是匀速生成的，于是「首段 86 秒里字段写着 0、几何却跑了 250m」：
-/// 首段 `distance` 与真机差一个数量级，而且整条轨迹在起步期就把 15% 的里程
-/// 用掉了。这个常量配上 [`compress_startup`] 把时间窗口和里程窗口拆开。
-///
-/// ⚠️ **这是真机基准，也是默认运行值**（配置
-/// [`crate::config::Run::startup_dist_ratio`] 的缺省值 = 1.1%）。
-///
-/// 早先运行值取 3%，理由是「1.1% 会让起步段的点挤成一坨」—— 但那正是
-/// **真机形态**（真机 18 点挤在 13.6 m，密度比 18.4×）。真正需要修的不是
-/// 「挤」，而是「压缩把窗口里的**打卡点**一起压扁」；修法见
-/// [`apply_startup_budget`]（把里程预算挪到采样阶段的弧长分配里），
-/// 修完之后 1.1% 下首过序在 5 个距离 × 24 seed 上全对。
-///
-/// 字段清零口径（时间窗口 15.5%）**不变**，所以服务端能看到的「起步期速度
-/// 为 0」结构照旧。
+/// 起步里程的默认目标比例。生成时仍受步态的可行速度范围和平滑窗口约束。
 pub const REAL_DEVICE_STARTUP_DIST_RATIO: f64 = 0.011;
 
 /// 起步窗口覆盖多少个采样点。
@@ -123,7 +92,7 @@ pub const REAL_DEVICE_STARTUP_DIST_RATIO: f64 = 0.011;
 /// 按**时间戳**切，不按点序比例切：按点数估算（`n × STARTUP_RATIO`）隐含
 /// 「采样间隔均匀」，而实际间隔会在起步窗口（`0 / 1 / 3`）和拐角加密处
 /// 偏离 5 秒，两条口径错开几个点，就会出现「点数窗口里已经出窗、时间窗口
-/// 里还没出」的夹缝。点字段清零、`segment` 首段、几何压缩三处必须用同一个
+/// 里还没出」的夹缝。点位分组、`segment` 首段和起步速度目标共用同一个
 /// 窗口，否则三者互相打架，所以统一走这个函数。
 #[must_use]
 pub fn startup_point_count(times_ms: &[i64], start_ms: i64, total_sec: i64) -> usize {
@@ -141,26 +110,6 @@ pub fn startup_point_count(times_ms: &[i64], start_ms: i64, total_sec: i64) -> u
     k.clamp(2, n / 2)
 }
 
-/// 起步窗口压平：把前 `k` 个点沿**路径弧长**压到起始的一小段上。
-///
-/// 这是「真机起步期几乎原地」这件事的几何实现：时间轴不动（采样间隔还是
-/// [`sample_times`] 给的那套 5 秒网格），只把这些点沿路径重新定位，让它们
-/// 落在全程起步里程预算（配置 `run.startup_dist_ratio`）的弧长里；窗口外的点按原弧长**比例**
-/// 铺到剩下的弧长（不做等距重铺，那样会把「点距里的速度信息」抹平——等时间
-/// 采样下 `ΔtotalDis` 正是靠点距起伏表达的，见 [`sample_by_time`]）。
-///
-/// 三条约束保证了换完还是同一条轨迹：
-/// 1. 所有新坐标都由原折线插值得到——点仍然在原来那条线上，不会凭空造出
-///    一条更短的路；
-/// 2. 弧长序列单调不减，末点仍然落在终点（`s = 全长`），所以
-///    `Σ点间距离 ≈ 原路径长度`，`totalDis` 不会因为压平而缩水；
-/// 3. 时间戳一个都不改，起步窗口因此仍然是「约 15% 的时长、约 1.1% 的里程」。
-///
-/// 窗口内按**线性**铺开（`cluster * i/(k-1)`），不做曲线缓入。
-///
-/// 早先是 `t^1.5` 缓入。现在窗口内的 speed/avgSpeed/bdS 一律发 0（真机
-/// evidence 的口径），配速图的连续性不再由几何分布决定；保留线性是因为
-/// 真机 9/16 那条窗口内是平的（起点 91' 一路平走），比缓入更贴。
 /// 把 `adv`（累计弧长，`adv[0]=0`、末点=总长）的单步增量压到 `caps[i]`
 /// 以内，削掉的量顺延给后面有余量的步。总长不变、单调不减；实在兜不住
 /// （全程贴着上限跑）就按比例少削，不做强切。
@@ -207,21 +156,8 @@ pub fn cap_advances(adv: &mut [f64], caps: &[f64], total: f64) {
     }
 }
 
-/// 原地压缩起步窗口：把窗口内采样点的里程压到全程的起步里程预算，
-/// 后面的点顺延补上，末点仍钉在总长。
-///
-/// ⚠️ **正常情况下这里是恒等操作**：里程预算已经在**采样阶段**分配好了
-/// （[`sample_by_time`] → [`apply_startup_budget`]），窗口弧长已经落在预算
-/// 里 ⇒ 本函数只做「打卡点锚定」，不再重铺。
-///
-/// 保留重铺分支是为了兜住那些**不经过 `sample_by_time`** 的调用路径（离线
-/// 预览、单元测试夹具）。但重铺有代价：它会把网格沿路径整体平移（实测某校
-/// 3km/18min 平移最多 167m）⇒ 打卡点的命中点被甩到别的圈 ⇒ 「首次经过」
-/// 落到后面几圈 ⇒ 服务端判「按顺序通过所有点位」失败。所以重铺完要把每个
-/// 打卡点**钉**回网格（见 [`anchor_checkpoints`]）。
-///
-/// 起步里程预算取自配置 [`crate::config::Run::startup_dist_ratio`]（默认
-/// 1.1%，= 真机同款），见该字段的注释。
+/// 将已有折线的起步窗口压到指定的里程预算，供独立的几何处理使用。
+/// 新的轨迹生成流程已在平滑前设置起步目标，不对生成结果再做压缩。
 pub fn compress_startup(
     pts: &mut [TrackPoint],
     start_ms: i64,
@@ -266,14 +202,7 @@ pub fn compress_startup_with_ratio(
     if total_len <= 0.0 {
         return;
     }
-    // 采样阶段（[`sample_by_time`] → [`apply_startup_budget`]）已经按里程预算
-    // 分配过弧长了 ⇒ 窗口弧长已经落在预算里 ⇒ 这里**不再重铺**。
-    //
-    // 重铺会把窗口**再压一次**（cluster = 目标 − 一个采样步长）⇒ 窗口外的点
-    // 被仿射平移 + 拉伸 ⇒ 打卡点的命中点被甩到别的圈：实测 3.0km 与 3.2km
-    // 各有 seed 出现「某个打卡点的首次经过落到下一圈」。
-    //
-    // 这条路径只保留「打卡点锚定」：把采样网格钉到打卡点的弧长上。
+    // 已满足预算时只对齐指定的坐标。
     let target_first = total_len * startup_dist_ratio;
     if arc[k - 1] <= target_first * 1.05 {
         let mut want = arc.clone();
@@ -299,9 +228,6 @@ pub fn compress_startup_with_ratio(
     // 里程迭代收敛**：3 轮就够，映射对 cluster 近似 1:1。
     // 窗口内至少每点 0.9m —— 这是**下限**不是目标：真机是 0.76m/点，
     // 预算放大到 3% 之后每点本来就有 2.6m，下限根本不会触发。
-    //
-    // 真机起步窗口 18 点走 13.6m（0.76m/点），整数化后基本每点 +1——窗口内
-    // speed/avgSpeed/bdS 发的是硬 0，这个分布只影响 totalDis 的整数码。
     let min_per_point = k as f64 * 0.9;
     let mut cluster = (total_len * startup_dist_ratio - step_est)
         .max(total_len * 0.002)
@@ -577,17 +503,12 @@ pub const SAMPLE_INTERVAL_SEC: f64 = 5.0;
 /// 自己的采样如果偏离它，说明上报的点数和真机不是同一个量级。
 pub const REAL_MEAN_INTERVAL_SEC: f64 = 4.9115;
 
-/// 逐点速度下限相对「规则配速下限」的比例。
-///
-/// 规则里的配速是一个**平均**约束，不是逐点约束。按 1.0 倍当逐点下限时，
-/// `ΔtotalDis` 标准差只有真机的 1/5；放宽到 0.3 倍后实测标准差 9.41 米、
-/// 最大 31.45 米，与真机的 9.44 / 31.07 同一量级（见 `kinematics::KinParams`
-/// 的 `sigma`）。
+/// 将全程均速下限换算为局部速度目标下限时采用的比例。
 pub const SPEED_FLOOR_RATIO: f64 = 0.3;
 
-/// 逐点速度的绝对下限（m/s）。真机最慢的采样点落到过 0.06 m/s，
-/// 再低就等价于「完全静止」，会被服务端的分桶判成停车。
-pub const MIN_POINT_SPEED_MPS: f64 = 0.25;
+/// 生成器的最低可行运动速度（米/秒），由最小步频和最小步长共同决定。
+pub const MIN_POINT_SPEED_MPS: f64 =
+    run_metrics::CADENCE_SPM.min * run_metrics::STEP_CM.min / 6000.0;
 
 /// 起步窗口里额外那个点的时间戳（秒）。
 ///
@@ -926,42 +847,6 @@ fn chord_hits_blocker(a: (f64, f64), b: (f64, f64), blockers: &[Vec<(f64, f64)>]
     false
 }
 
-/// 起步窗口的弧长按**里程预算**重新分配。
-///
-/// 真机形态：起步 15.5% 的时间里只走完全程 1.1% 的里程（114 点样本里
-/// 前 18 点走 13.6 m，0.76 m/点），之后一路加速到主体配速。
-///
-/// ⚠️ 原来这一步是 [`compress_startup`] 在**采样之后**做的「弧长重铺」。
-/// 那时起步窗口里已经坐满了采样点（实测某校 5 个打卡点有 4 个落在窗口内），
-/// 重铺把整个窗口压到预算里 ⇒ **连打卡点一起压扁**：实测压缩后相邻打卡点
-/// 只剩 5.5 m，而服务端按 10 m 半径判「首次经过」⇒ 两次经过撞成同一下标 ⇒
-/// 「按顺序通过所有点位」失败。
-///
-/// 改在**采样之前**做：弧长分配阶段就把窗口压进预算，采样点自然落在压扁后
-/// 的窗口上。窗口内没有打卡点被撑开的位置 ⇒ 打卡点留在窗口外 ⇒ 首过序不再
-/// 被压缩破坏。窗口外的点按比例铺到剩余弧长（总里程不变，主体段因此略快
-/// ——「前慢后快」正是真机的形态）。
-fn apply_startup_budget(s: &mut [f64], k: usize, target_window: f64, total_len: f64) {
-    let n = s.len();
-    if k < 2 || k > n || target_window <= 0.0 || target_window >= total_len {
-        return;
-    }
-    let anchor = s[k - 1];
-    let span = total_len - anchor;
-    if span <= 1e-9 {
-        return;
-    }
-    let old: Vec<f64> = s.to_vec();
-    for (i, v) in s.iter_mut().enumerate().take(k) {
-        *v = target_window * (i as f64) / ((k - 1) as f64);
-    }
-    let rest = total_len - target_window;
-    for i in k..n {
-        let f = ((old[i] - anchor) / span).clamp(0.0, 1.0);
-        s[i] = target_window + rest * f;
-    }
-}
-
 /// GPS 掉点比例：真机 113 段里有 12 段位移恰好 0。
 ///
 /// 真机（rrid 1328288734，114 点 / 113 段）的 `ΔtotalDis` 分布：
@@ -1135,39 +1020,10 @@ pub fn apply_gps_dropouts(
     picked.len()
 }
 
-/// 沿折线按**时间**取上报点（等时间采样）。
+/// 在固定时间轴上沿路线取点。用 `run_metrics` 生成分段速度，对时间积分后
+/// 在折线上插值。弯道、障碍和指定点位只影响位置，不增删时间戳。
 ///
-/// 与 [`retime`] 的分工：`retime` 是「几何定了，反推时间」（等距离采样的
-/// 配套，段时长随风速抖动）；这里是「时间定了，反推位置」（真机的做法，
-/// 时间恒定、距离起伏）。生产走上报采样，`retime` 只剩 CLI 预览在用。
-///
-/// 几何不受影响：拐角、绕楼、摆动都算在**密采样**的折线上
-/// （`RunParams::sample_step_m`，默认 5 m），这里只决定上报哪几个点。
-/// 两件事拆开之后，「拐角需要更密」和「节奏必须是 5 秒」不再互斥。
-///
-/// 位置由速度剖面对时间积分得到：`pace_profile`（OU + 热身 + 终点冲刺 +
-/// 弯道预判刹车，与 `retime` 同一套）给出每个上报间隔的平均速度，按
-/// `s_i = Σ v·dt` 累计弧长，再在折线上插值。迭代两轮是因为弯道限速依赖
-/// 取点位置、取点位置又依赖限速，一轮不够自洽。
-///
-/// 三条修正规则（都在起步窗口之外才生效——起步窗口里的几何会被
-/// [`compress_startup`] 压到几米以内，那一段的弦没有几何意义）：
-///
-/// 1. **穿墙**：弦与 `blockers`（楼体/水面）相交 → 把下一个采样点挪到那个
-///    最能绕开的顶点上。这是 5m → 15m 放大之后唯一真正危险的后果，判据直接
-///    落在墙上；
-/// 2. **折返**：转角 ≥ [`CORNER_MIN_TURN_DEG`] 且偏离弦超过
-///    [`CORNER_CHORD_TOL_M`] → 同样挪到顶点上。只对急转生效，GPS 抖动（能把
-///    相邻三点转出 45~55°）不在此列，否则一条干净的操场轨迹会凭空多出 6 个点；
-/// 3. **打卡点对齐**：见 [`align_samples_to_checkpoints`]。
-///
-/// 这些修正都是**挪点**，不往时间网格里插点：插点会把 5 秒间隔切成 1~2 秒，
-/// 而真机一次都没有出现过这种间隔（`ΔtotalTime` 直方图只有 {0,3,4,5}），
-/// `preflight::SAMPLE_RATE_SHORT`（Fatal）会直接拦。挪点不动时间戳，
-/// 节奏零代价。
-// 8 个参数看着多，但每一项都是独立的物理/轨控输入（几何、时间轴、噪声种子、
-// 速度剖面、上下限、障碍、打卡点）。打包成结构体只会把这些直白的调用点
-// 变成一行字面量，读起来更绕。
+/// 保留原有种子参数以兼容调用方，速度生成不再使用随机数。
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters mirror the fields of the sampled track; see
@@ -1197,11 +1053,7 @@ pub fn sample_by_time(
     )
 }
 
-/// [`sample_by_time`] 的**起步里程预算**可调版本。
-///
-/// 预算必须**采样与压缩两边一致**（本项目踩过的又一次「量具口径不一致」）：
-/// 采样阶段按 1.1% 分配、压缩阶段按 3% 重铺 ⇒ 压缩把窗口外的点平移+拉伸
-/// ⇒ 打卡点的命中点被甩到下一圈 ⇒ 首过序乱。
+/// [`sample_by_time`] 的起步目标可调版本。比例在速度平滑前应用。
 #[expect(
     clippy::too_many_arguments,
     reason = "参数扫描要同时驱动形状、采样与起步预算"
@@ -1210,7 +1062,7 @@ pub fn sample_by_time(
 pub fn sample_by_time_with_ratio(
     path: &[(f64, f64)],
     times_ms: &[i64],
-    seed: u64,
+    _seed: u64,
     kin: &kinematics::KinParams,
     v_floor: f64,
     v_ceil: f64,
@@ -1233,81 +1085,56 @@ pub fn sample_by_time_with_ratio(
     if total_len <= 0.0 {
         return Vec::new();
     }
-    let total_sec = ((times_ms[n - 1] - times_ms[0]) as f64 / 1000.0).max(1.0);
+    let total_sec = times_ms[n - 1].abs_diff(times_ms[0]) as f64 / 1000.0;
+    if !total_len.is_finite() || times_ms.windows(2).any(|w| w[1] <= w[0]) {
+        return Vec::new();
+    }
     let dts: Vec<f64> = times_ms
         .windows(2)
-        .map(|w| ((w[1] - w[0]) as f64 / 1000.0).max(0.001))
+        .map(|w| w[1].abs_diff(w[0]) as f64 / 1000.0)
         .collect();
     let v0 = total_len / total_sec;
-    // 逐点速度上下限。
-    //
-    // `v_floor` 来自服务端规则里的配速下限，它约束的是**整条记录的平均配速**；
-    // 拿它当逐点下限会把瞬时速度压在一个很窄的带子里——实测真机 `ΔtotalDis`
-    // 标准差 9.44 米、最大 31.07 米，而我们按 `v_floor` 硬卡只有 1.76 米的标准差。
-    // 所以逐点下限放宽到规则下限的 `SPEED_FLOOR_RATIO`（真机最慢的点
-    // 确实跑到过 0.06 m/s），平均配速仍由末尾那道「累计弧长归一」保证，
-    // `preflight` 的 `PACE_OUT` 看的也是平均值。
+    // 配速范围约束全程均值，局部目标可以更慢，但不能突破步态的可行范围。
     let floor = (v_floor * SPEED_FLOOR_RATIO).max(MIN_POINT_SPEED_MPS);
-    // 上限同时受「规则上限」和真机实测上限约束：真机最快的采样点 6.21 m/s
-    // （31.07m / 5s），按 8 m/s 放开能跑出 40m 的相邻间隔，
-    // `detect` 会当场报「不像走出来的」。
-    let ceil = v_ceil
-        .min(crate::api::submit::MAX_POINT_SPEED_MPS)
-        .max(floor + 0.1);
-
-    // 弧长初值等分，再迭代两轮让「按位置取点 → 速度剖面 → 按速度积分」自洽
-    let mut s: Vec<f64> = (0..n)
-        .map(|i| total_len * i as f64 / (n - 1) as f64)
-        .collect();
-    // 起步窗口（真机同款：15.5% 的时间）按**里程预算**分配弧长。
-    //
-    // 这一步必须在采样**之前**做（见 [`apply_startup_budget`] 的注释）：
-    // 采样之后再压，窗口里的打卡点会被一起压扁，首过序就乱了。
     let startup_k = startup_point_count(times_ms, times_ms[0], total_sec as i64);
+
+    // 由均速位置估计弯道，再根据初次生成的速度修正位置。每次都从路线
+    // 和时长重新构造目标，避免将上一轮平滑后的速度再次当作目标。
+    let mut s = Vec::with_capacity(n);
+    s.extend(
+        times_ms
+            .iter()
+            .map(|&t| v0 * t.abs_diff(times_ms[0]) as f64 / 1000.0),
+    );
     for _ in 0..2 {
-        let pts: Vec<(f64, f64)> = s.iter().map(|&x| point_at_arc(path, &arc, x)).collect();
-        let speeds =
-            kinematics::pace_profile(&pts, v0, &dts, total_len, seed, kin, floor, ceil, 1.0);
-        let mut cum = 0.0f64;
-        let mut ns = Vec::with_capacity(n);
-        ns.push(0.0);
-        for (i, &dt) in dts.iter().enumerate() {
-            cum += speeds.get(i).copied().unwrap_or(v0) * dt;
-            ns.push(cum);
+        let pts: Vec<_> = s.iter().map(|&x| point_at_arc(path, &arc, x)).collect();
+        let speeds = kinematics::route_speeds(
+            &pts,
+            v0,
+            &dts,
+            total_len,
+            kin,
+            (floor, v_ceil),
+            Some((startup_k.saturating_sub(1), startup_dist_ratio)),
+        );
+        if speeds.len() != dts.len() {
+            return Vec::new();
         }
-        let scale = if cum > 1e-9 { total_len / cum } else { 1.0 };
-        let mut prev = 0.0f64;
-        for x in &mut ns {
-            *x = (*x * scale).clamp(prev, total_len);
-            prev = *x;
+        let mut progress = 0.0;
+        for ((pos, v), dt) in s[1..].iter_mut().zip(speeds).zip(&dts) {
+            progress += v * dt;
+            *pos = progress;
         }
-        if let Some(last) = ns.last_mut() {
-            *last = total_len;
+        // 路线起终点固定。目标均速超出可行范围时只将相对进度映射到折线，
+        // 保留实测里程与限速后模拟里程的区别。
+        let scale = total_len / progress;
+        for x in &mut s {
+            *x = (*x * scale).min(total_len);
         }
-        s = ns;
-        // 每一轮积分之后都把起步窗口按里程预算重新分配：归一化（`scale`）
-        // 是全局的，会把窗口里省下的里程按比例摊回窗口外 ⇒ 不重新分配的话，
-        // 窗口弧长会随迭代一路涨回全程比例。
-        apply_startup_budget(&mut s, startup_k, total_len * startup_dist_ratio, total_len);
+        s[n - 1] = total_len;
     }
 
-    // 单步位移封顶：收敛迭代按比例拉伸网格，顶在规则上限的那批点会被再
-    // 放大百分之几到十几——真机里瞬时速度确实能越过规则带（31m/5s 的
-    // 实测点存在），但那是有惯性的孤立尖峰，不是一整段贴着「规则上限 ×
-    // 拉伸系数」的整排平顶（issue #6 手绘场景实测最快 2'39"，而规则带是
-    // 3'30"~10'00"，快出 36%，App 配速图上肉眼可见的假）。这里把每个
-    // 间隔的弧长压到「规则上限 × 间隔 × 1.15」以内（15% 余量给真机式的
-    // 有机越界），削下来的量顺延到后面有余量的间隔，总里程一点不变。
-    // v_ceil 宽松（测试夹具 8.0 m/s）时这个上限远大于实际步长，是无操作。
-    {
-        let caps: Vec<f64> = dts.iter().map(|&dt| ceil * dt * 1.15).collect();
-        cap_advances(&mut s, &caps, total_len);
-    }
-
-    // 打卡点在路径上的**首次**经过弧长：先算出来。
-    //
-    // 两处要用：① 钉扎（把最近的采样点拉到点位上）；② GPS 掉点的净空判断
-    // （钉在打卡点上的采样点不能被拉回，见 [`apply_gps_dropouts`]）。
+    // 打卡点按第一次经过的弧长定位。
     let cp_targets: Vec<f64> = if checkpoints.is_empty() {
         Vec::new()
     } else {
@@ -1320,22 +1147,6 @@ pub fn sample_by_time_with_ratio(
             .map(|t| t.0)
             .collect()
     };
-    // GPS 掉点：让少数采样点的位移恰好为 0（真机 113 段里 12 段）。
-    //
-    // ⚠️ 必须在**钉扎之前**：钉扎把点拉到打卡点上，掉点把后一个点往回拉，
-    // 两者撞在一起就会把「首次经过」的命中点拽偏 ⇒ 首过序可能乱。
-    apply_gps_dropouts(
-        &mut s,
-        path,
-        &arc,
-        blockers,
-        seed,
-        startup_k,
-        checkpoints,
-        // 补段上限：真机 `ΔtotalDis` 的 p99 是 30.6m，体检按 p99 卡 ⇒ 取 30m。
-        30.0,
-    );
-
     // 把最近的采样弧长**对齐到打卡点**（在弧长空间做，不是事后挪点）。
     //
     // 5 秒网格在真机速度下相邻两点 5~31m，打卡点落在两点之间时最近采样点
@@ -1405,10 +1216,6 @@ pub fn sample_by_time_with_ratio(
         });
         if i + 1 == n {
             break;
-        }
-        // 起步窗口里的弦不动（那段几何随后会被压到几米以内）
-        if times_ms[i] < times_ms[0] + startup_sec(total_sec as i64) * 1000 {
-            continue;
         }
         let (pa, pb) = (
             point_at_arc(path, &arc, cur_arc),
@@ -1511,18 +1318,8 @@ pub fn cadence_stats(pts: &[TrackPoint]) -> CadenceStats {
 
 /// 把采样点**沿着折线**对齐到打卡点（改坐标，不改时间戳）。
 ///
-/// 与 [`snap_checkpoints`] 的区别：这里移动的是「离点位最近的那个采样点，
-/// 沿轨迹挪到点位在轨迹上的投影」，位移上限是半个采样间隔；吸附则是直接把
-/// 点拽到点位坐标，两者配合用：
-///
-/// 1. [`sample_by_time`] 采完 → 本函数对齐（此时网格刚生成，偏差 ≤ 半个步长）；
-/// 2. [`compress_startup`] 压平起步段（会整体挪动网格，所以必须**再对齐一次**）；
-/// 3. [`snap_checkpoints`] 收最后的厘米级残距。
-///
-/// 没有第 1、2 步时，5 秒网格的最近采样点可以离点位 20m 以上（实测 24.8m），
-/// 全靠吸附去拽就会扯出 40m 的相邻间距（`GEO_JUMP` /「不像走出来的」）。
-///
-/// 返回对齐了几个点位。
+/// [`sample_by_time`] 采样后，先将最近的采样点移动到点位在折线上的投影，
+/// 再由 [`snap_checkpoints`] 校准剩余偏差。返回对齐的点位数量。
 pub fn align_samples_to_checkpoints(pts: &mut [TrackPoint], cps: &[(f64, f64)]) -> usize {
     let n = pts.len();
     if n < 3 || cps.is_empty() {
@@ -1922,16 +1719,7 @@ pub fn nudge_to_corners(
         //
         // ⚠️ **上限必须跟局部点间距挂钩**，不能是写死的绝对值。
         //
-        // 起步窗口里上报点被刻意压到 1~3 米一个（见 `compress_startup`），
-        // 而 `dense` 是 5 米一格的密折线 ⇒ 这一段的 a→b 弦只有 1.3 米，
-        // `dense` 里的中间点离这条 1.3 米的短线却有十几米 ⇒ 「偏离 >
-        // dev_m」必然成立 ⇒ 把点挪 5 米出去，而**相邻间距只有 1.3 米**
-        // ⇒ 方向突变 ⇒ 上报层出现 170° 的尖刺（实测：12 个 seed 里有 5 个
-        // 的 max 转角从 78° 跳到 170°，全部由这一步引入）。
-        //
-        // ⇒ 上限取「局部间距的 1.5 倍」与 20 米里的**小者**：
-        // 正常段（间距 15 米）上限仍是 20 米（行为不变），密集段（间距
-        // 1.3 米）上限只有 2 米 ⇒ 5 米的那种挪动直接被拒。
+        // 当采样点比密折线更密集时，移动幅度过大会引入额外折返。
         let gap = geo::distance(a, b);
         let limit = (gap * 1.5).min(20.0);
         let shift = geo::distance((pts[i + 1].lat, pts[i + 1].lon), dense[worst.0]);
@@ -2329,7 +2117,7 @@ mod tests {
             .collect()
     }
 
-    /// 与 `flow::dry_run` 同序的那一段：规划 → retime → 起步压平 → 打卡点吸附 → 重算里程。
+    /// 与 `flow::dry_run` 同序的那一段：规划 → 分段速度采样 → 点位校准 → 重算里程。
     ///
     /// `snap = false` 复现旧行为（只压平不吸附），用来证明这条测试真的能抓住回归。
     fn pipeline(
@@ -2372,7 +2160,10 @@ mod tests {
             (cadence_stats(&track).mean_dt_sec - REAL_MEAN_INTERVAL_SEC).abs() < 0.2,
             "A1 扫的必须是真机节奏"
         );
-        compress_startup(&mut track, START_MS, dur, None, &[]);
+        if !snap {
+            // 负对照仅复现旧的压缩方式。
+            compress_startup(&mut track, START_MS, dur, None, &[]);
+        }
         align_samples_to_checkpoints(&mut track, cps);
         let rep = if snap {
             snap_checkpoints(&mut track, cps)
@@ -2478,7 +2269,7 @@ mod tests {
             "压缩后残距 {worst_old:.3}m —— 没有回归就说明这条测试没测到东西"
         );
 
-        // 新行为：压平 → 吸附 → 每个打卡点 ≤ 0.05m（CP_MISS 阈值 0.5m 的十分之一）
+        // 新行为：按速度采样 → 吸附 → 每个打卡点 ≤ 0.05m（CP_MISS 阈值 0.5m 的十分之一）
         let (after, len, rep) = pipeline(&cps, 2000.0, dur, 2026, true).expect("plan");
         println!("| 打卡点 | 压缩后残距(改前) | 吸附后残距(改后) | 位移(m) |");
         for (i, &cp) in cps.iter().enumerate() {
@@ -2566,7 +2357,7 @@ mod tests {
     }
 
     /// 围栏支路（`flow::dry_run` 在有围栏时的**默认**路线）：
-    /// 按序串点 → 带打卡点重采样（点位被钉在采样点上）→ retime → 压平 → 吸附。
+    /// 按序串点 → 按生成速度采样 → 点位校准。
     fn fence_pipeline(
         cps: &[(f64, f64)],
         dist: f64,
@@ -2594,7 +2385,10 @@ mod tests {
             &[],
             cps,
         );
-        compress_startup(&mut track, START_MS, dur, None, &[]);
+        if !snap {
+            // 负对照仅复现旧的压缩方式。
+            compress_startup(&mut track, START_MS, dur, None, &[]);
+        }
         align_samples_to_checkpoints(&mut track, cps);
         let rep = if snap {
             snap_checkpoints(&mut track, cps)
@@ -2645,7 +2439,7 @@ mod tests {
                     "dist={dist} dur={dur} seed={seed} 改前居然没被拦，扫描无效"
                 );
 
-                // 改后：压平 + 吸附，必须全放行
+                // 按生成速度采样并对齐位置后复查。
                 let (track, len, rep) = fence_pipeline(&cps, dist, dur, seed, true);
                 let (report, det) = preflight_of(&cps, &track, len, dur);
                 assert!(
@@ -2863,13 +2657,14 @@ mod tests {
             "首段时长 {}s 与 15.5% 的 {want_first}s 差超过 2 秒",
             dur_of(&segs[0])
         );
-        // ⑤ 首段里程上界 5%（真机 1.1%，理由见 `submit` 同名断言：
-        // 窗口内每点必须 ≥0.9m，否则整数米化后配速图开头断线）
+        // ⑤ 起步是受限的运动段。首段速度在联合约束内，且慢于全程均速。
         let first_dis = segs[0]["distance"].as_f64().unwrap();
+        let first_speed = first_dis / dur_of(&segs[0]) as f64;
         assert!(
-            first_dis <= last_dis * 0.05,
-            "首段 {first_dis:.1}m 超过总里程 5%"
+            (0.91..=4.0).contains(&first_speed),
+            "首段速度 {first_speed} m/s"
         );
+        assert!(first_speed < last_dis / dur as f64);
     }
 
     /// 吸附必须只修掉「压缩打散」这点量级，不能把轨迹整体拽走。
@@ -3007,11 +2802,11 @@ mod tests {
         stadium::campus_oval_track((47.3794, 103.9502), &spec, 5.0, 2026)
     }
 
-    /// 走一遍生产链路的那一段：等时间采样 → 起步压平。
+    /// 在生产时间网格上按模拟速度采样。
     fn run_cadence(interval: f64) -> (Vec<TrackPoint>, CadenceStats) {
         let path = oval_1683();
         let times = sample_times(555, START_MS_SAMPLE_RATE_TESTS, interval);
-        let mut track = sample_by_time(
+        let track = sample_by_time(
             &path,
             &times,
             START_MS_SAMPLE_RATE_TESTS as u64,
@@ -3022,7 +2817,6 @@ mod tests {
             &[],
         );
         assert!(track.len() >= 2, "采样为空");
-        compress_startup(&mut track, START_MS_SAMPLE_RATE_TESTS, 555, None, &[]);
         let st = cadence_stats(&track);
         (track, st)
     }
@@ -3062,90 +2856,54 @@ mod tests {
         );
     }
 
-    /// **GPS 掉点**的分布要像真机。
-    ///
-    /// 真机（rrid 1328288734，113 段）：`ΔtotalDis` 有 **12 段恰好 0**
-    /// —— GPS 没动，位移计数器冻结，下一段把里程补回来（所以真机最大
-    /// `ΔtotalDis` 能到 31.07m）。我们此前一个都没有 ⇒ 分布「更散但没有零点」。
-    ///
-    /// 这条守：
-    /// 1. 零位移段的比例接近真机（12/113 ≈ 10.6%）；
-    /// 2. 每一段都不超过真机 p99（30.6m）；
-    /// 3. 时间节奏一点不变（掉点只动位置，不动时间戳）。
     #[test]
-    fn gps_dropouts_match_real_device_shape() {
-        let path = oval_1683();
-        let times = sample_times(555, START_MS_SAMPLE_RATE_TESTS, SAMPLE_INTERVAL_SEC);
-        let mut track = sample_by_time_with_ratio(
-            &path,
-            &times,
-            START_MS_SAMPLE_RATE_TESTS as u64,
-            &kinematics::KinParams::default(),
-            1.0,
-            8.0,
-            &[],
-            &[],
-            REAL_DEVICE_STARTUP_DIST_RATIO,
-        );
-        compress_startup_with_ratio(
-            &mut track,
-            START_MS_SAMPLE_RATE_TESTS,
-            555,
-            None,
-            &[],
-            REAL_DEVICE_STARTUP_DIST_RATIO,
-        );
-        let d: Vec<f64> = track
-            .windows(2)
-            .map(|w| geo::distance((w[0].lat, w[0].lon), (w[1].lat, w[1].lon)))
-            .collect();
-        let zeros = d.iter().filter(|x| **x <= 1e-9).count();
-        let ratio = zeros as f64 / d.len() as f64;
-        let mut catchups: Vec<f64> = Vec::new();
-        let mut others: Vec<f64> = Vec::new();
-        for i in 0..d.len() {
-            if d[i] <= 1e-9 {
-                continue;
-            }
-            if i > 0 && d[i - 1] <= 1e-9 {
-                catchups.push(d[i]);
-            } else {
-                others.push(d[i]);
-            }
+    fn time_sampling_integrates_smooth_motion_without_injected_stops() {
+        let start = START_MS_SAMPLE_RATE_TESTS;
+        let path = [(30.5, 104.0), (30.5 + 1500.0 / geo::M_PER_DEG_LAT, 104.0)];
+        let times = sample_times(600, start, SAMPLE_INTERVAL_SEC);
+        let sample = |seed| {
+            sample_by_time(
+                &path,
+                &times,
+                seed,
+                &KinParams::default(),
+                1.0,
+                8.0,
+                &[],
+                &[],
+            )
+        };
+        let track = sample(42);
+        assert_eq!(track.len(), times.len());
+        for ((p, t), q) in track.iter().zip(&times).zip(sample(12)) {
+            assert_eq!(&p.time_ms, t);
+            assert_eq!((p.lat, p.lon), (q.lat, q.lon));
         }
-        println!(
-            "[掉点] {} 段里 {zeros} 段位移恰好 0（{:.1}%，真机 10.6%）；补段 {:?}；其余最大 {:.2}m",
-            d.len(),
-            ratio * 100.0,
-            catchups,
-            others.iter().copied().fold(0.0f64, f64::max)
-        );
-        assert!(zeros >= 3, "没有掉点：{zeros}");
-        // 候选筛选（离打卡点太近、补段超长）会砍掉一些 ⇒ 按区间守。
-        assert!(
-            (0.05..=0.16).contains(&ratio),
-            "掉点比例 {ratio:.3} 偏离真机 0.106"
-        );
-        // 补回来的那一段 ≤ 30m（掉点自己定的上限，比真机 p99 30.6m 还严）。
-        assert!(
-            catchups.iter().all(|x| *x <= 30.0 + 1e-6),
-            "有补段超过 30m：{catchups:?}"
-        );
-        // 其余段不许比真机最大 `ΔtotalDis`（31.07m）还长。
-        let max_other = others.iter().copied().fold(0.0f64, f64::max);
-        assert!(
-            max_other <= 31.07 * 1.05,
-            "有一段 {max_other:.2}m 超过真机最大 31.07m"
-        );
-        // 时间节奏不变：间隔仍落在真机 `ΔtotalTime` 的取值集合里
-        // （真机 113 个间隔：5 秒 × 109、4 秒 × 1、3 秒 × 2、0 秒 × 1）。
-        for w in track.windows(2) {
-            let dt = w[1].time_ms - w[0].time_ms;
+        let mut meters = 0.0;
+        for pair in track.windows(2) {
+            let dt = (pair[1].time_ms - pair[0].time_ms) as f64 / 1000.0;
+            let d = geo::distance((pair[0].lat, pair[0].lon), (pair[1].lat, pair[1].lon));
             assert!(
-                matches!(dt, 3_000 | 4_000 | 5_000),
-                "时间间隔 {dt}ms 不在真机取值集合里"
+                (0.91 - 1e-8..=4.0 + 1e-8).contains(&(d / dt)),
+                "速度 {}",
+                d / dt
             );
+            meters += d;
         }
+        assert!((meters - 1500.0).abs() < 1e-6);
+        assert!(
+            sample_by_time(
+                &path,
+                &[start, start],
+                42,
+                &KinParams::default(),
+                1.0,
+                8.0,
+                &[],
+                &[]
+            )
+            .is_empty()
+        );
     }
 
     /// 时间轴本身的形状（点数、间隔、起步额外点）。
@@ -3432,11 +3190,6 @@ mod tests {
         );
         // 速度起伏还在（**相对**判据：压缩不负责放大起伏，也不许抹平它）。
         //
-        // 绝对幅度与真机还差一截（真机窗口外 16.8m ± 8.4m，我们 ~14.8m ± 1.4m）。
-        // 那是**配速模型的起伏幅度**问题（`kinematics::pace_profile` 的 OU 振幅
-        // + `fit_capped` 把总里程压准），不是采样轴的问题：把 5 秒网格换成
-        // 15 米网格不会让速度分布变宽。这条已写在 docs/fix/FIX-SAMPLE-RATE.md 的
-        // 「已知残差」里，属于另一条轴。
         let sd = |v: &[f64]| {
             let m = v.iter().sum::<f64>() / v.len().max(1) as f64;
             (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len().max(1) as f64).sqrt()

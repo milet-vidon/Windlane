@@ -68,7 +68,7 @@
     <img src="/assets/sunrise.png" alt="" fetchpriority="high">
     <div class="field-title" aria-hidden="true">
       <span>WINDLANE</span>
-      <small>路线工作台　·　v1.0.4</small>
+      <small>路线工作台　·　v1.0.5</small>
     </div>
   </div>
   <section class="access">
@@ -129,7 +129,7 @@
     <span class="avatar" id="ava">·</span>
     <span class="who"><strong id="uname">—</strong><span id="uinfo"></span></span>
   </button>
-  <span class="rail-version">v1.0.4</span>
+  <span class="rail-version">v1.0.5</span>
 </header>
 
   <main class="workspace">
@@ -298,7 +298,7 @@
         <div class="pl-row">
           <label class="pl-label" for="rDur">运动时长</label>
           <div class="pl-time">
-            <label class="pl-auto" title="根据距离和配速区间自动计算，每次生成或提交时重新取值">
+            <label class="pl-auto" title="生成轨迹时按配速区间随机取值，单次提交沿用预览时长">
               <input id="rAutoDur" type="checkbox" checked aria-label="自动计算时长"><span>自动</span>
             </label>
             <label class="pl-unit"><input id="rDur" type="number" value="12" step="0.1" min="3" max="180" readonly inputmode="decimal" aria-label="运动时长（分钟）"><span>分</span></label>
@@ -380,10 +380,11 @@
       <div class="pl-stack">
         <div class="pl-pair">
           <label>体重（kg）<input id="rWeight" type="number" value="68" step="1" min="30" max="200" title="用于计算卡路里与功率，默认 68 kg"></label>
-          <label>步数<input id="rSteps" type="number" step="10" min="100" placeholder="自动" title="留空则按配速区间推算步数"></label>
+          <label>目标步数<input id="rSteps" type="number" step="1" min="1" max="2147483647" placeholder="自动" aria-describedby="stepsHint"></label>
         </div>
-        <div class="pl-pair" title="默认海拔为 35～49 米。手动设置请填全两项，最高与最低海拔之差须大于 1 米。">
-          <label>最低海拔（m）<input id="rAltMin" type="number" placeholder="默认 35" step="1" min="-500" max="9000"></label>
+        <span id="stepsHint" class="hint">留空时自动估算。模拟步数受步频和步长限制，可能与目标不同。</span>
+        <div class="pl-pair" title="默认海拔为 38～49 米。手动设置请填全两项，最高与最低海拔之差须大于 1 米。">
+          <label>最低海拔（m）<input id="rAltMin" type="number" placeholder="默认 38" step="1" min="-500" max="9000"></label>
           <label>最高海拔（m）<input id="rAltMax" type="number" placeholder="默认 49" step="1" min="-500" max="9000"></label>
         </div>
       </div>
@@ -394,7 +395,7 @@
     <div id="planOut" class="planout" role="status"></div>
     <div class="actionbar">
       <button id="planBtn" type="button"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg>生成轨迹</button>
-      <button id="runBtn" class="danger" type="button" title="确认后会向服务端提交真实记录"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg>真实提交</button>
+      <button id="runBtn" class="danger" type="button" title="请先生成可提交的在线轨迹"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg>真实提交</button>
     </div>
   </div>
 </section>
@@ -511,7 +512,7 @@
       <div class="action-row"><button id="egSave">保存</button><button class="ghost" id="egProbe"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>重新探测</button></div>
       <div id="egMsg" class="msg" role="status"></div>
     </section>
-    <details class="credits"><summary>关于逐风与开源许可</summary><pre># 逐风 Windlane 1.0.4 · 上游与第三方声明
+    <details class="credits"><summary>关于逐风与开源许可</summary><pre># 逐风 Windlane 1.0.5 · 上游与第三方声明
 
 ## 工程来源与改动
 

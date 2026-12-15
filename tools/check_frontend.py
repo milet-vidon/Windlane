@@ -1,4 +1,4 @@
-"""Verify the compiled console against the saved 0.1.14 UI contract offline."""
+"""Verify the compiled console against the upstream snapshot and Windlane controls."""
 import json
 from html.parser import HTMLParser
 from pathlib import Path
@@ -99,7 +99,10 @@ def compare(base,new):
             continue
         if old['tag'] not in CONTROLS: continue
         newdata=new.ids[ident]
-        for k,v in old.items():
+        # Windlane accepts individual steps up to RunParams.steps (positive i32).
+        # Keep the original snapshot intact and check every other attribute as before.
+        expected = {**old, 'min': 1, 'max': 2**31 - 1, 'step': 1} if ident == 'rSteps' else old
+        for k,v in expected.items():
             if newdata.get(k)!=v: fails.append(f'#{ident}.{k}: {v!r} -> {newdata.get(k)!r}')
     for u in sorted(new.assets):
         url=urlsplit(u)

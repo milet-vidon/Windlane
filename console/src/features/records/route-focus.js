@@ -30,9 +30,17 @@ function clearHistoryPointSummary() {
   $('histPoints').hidden = true;
   $('histPoints').textContent = '';
 }
-function resetRouteLayers() {
+function supersedeRouteRequest() {
+  discardPreview();
   cancelHistoryQuery();
   ++routeRevision;
+  if ($('planBtn').disabled) busy($('planBtn'), false);
+  $('histQuery').disabled = false;
+  $('llFetch').disabled = false;
+  $('llFetch').textContent = '查围栏/点位';
+}
+function resetRouteLayers() {
+  supersedeRouteRequest();
   stopReplay();
   stopOtherMapModes();
   clearTimeout(locSyncTimer);
@@ -43,10 +51,6 @@ function resetRouteLayers() {
   $('histNameBox').hidden = true;
   clearHistoryPointSummary();
   $('histMapStatus').hidden = true;
-  if ($('planBtn').disabled) busy($('planBtn'), false);
-  $('histQuery').disabled = false;
-  $('llFetch').disabled = false;
-  $('llFetch').textContent = '查围栏/点位';
   setOut('');
 }
 
@@ -110,8 +114,10 @@ function beginRouteRequest() {
   if (historyMode()) {
     resetRouteLayers();
     drawHistoryPath();
-    $('llInfo').textContent = '';
+  } else {
+    supersedeRouteRequest();
   }
+  $('llInfo').textContent = '';
   return routeRevision;
 }
 

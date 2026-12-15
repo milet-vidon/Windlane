@@ -41,8 +41,7 @@ pub(super) fn preview(dist_km: f64, dur_min: f64) {
             println!("\n=== 完成 ===");
             println!("  规划点数    {}", o.track_points);
             println!("  实际里程    {:.1} m", o.actual_length_m);
-            println!("  总步数      {}", o.total_steps);
-            println!("  平均步频    {:.1} 步/分", o.avg_cadence);
+            super::offline::print_motion_summary(&o.sim);
             println!("  自检        {}", o.report.summary());
             println!(
                 "  已提交      {}",

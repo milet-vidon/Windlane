@@ -57,8 +57,14 @@ function drawPreview(coords, fence, checkpoints, keepView = false) {
   // 不消失，叠两三条就看不见底下的路。
   if (trackLayer) { map.removeLayer(trackLayer); trackLayer = null; }
   if (coords && coords.length) {
-    trackLayer = L.layerGroup();
-    L.polyline(coords, { color: tok('--accent'), weight: 4, opacity: 0.9 }).addTo(trackLayer);
+    // 直接绘制预览返回的全部 GCJ-02 采样点，保留弯道和终点。
+    trackLayer = L.featureGroup();
+    L.polyline(coords, { color: tok('--accent'), weight: 4, opacity: 0.9, smoothFactor: 0 }).addTo(trackLayer);
+    const mark = (point, label, color, radius) => L.circleMarker(point, {
+      radius, color:'#fff', weight:2, fillColor:color, fillOpacity:1
+    }).bindTooltip(label).addTo(trackLayer);
+    mark(coords[0], '预览起点', '#ff9200', 9);
+    mark(coords.at(-1), '预览终点', '#eb4743', 6);
     // 生成成功就把线亮出来：这个复选框默认不勾，用户点完「生成轨迹」只看到
     // 自检通过、地图上一片空白，会以为生成失败（#2 报的就是这个）。想隐藏
     // 再取消勾选即可，下一次生成会重新亮。
@@ -117,10 +123,9 @@ function drawPreview(coords, fence, checkpoints, keepView = false) {
   if (followingHistory()) {
     if (keepView) return;
     if (!coords && cps.some(p => p.insideFence === false)) return fitHistoryPoints();
-    return focusHistoryPath();
+    if (!trackLayer) return focusHistoryPath();
   }
-  try {
-    const b = group.getBounds();
-    fitRegion(b, 30);
-  } catch (e) {}
+  const bounds = group.getBounds();
+  if (trackLayer) bounds.extend(trackLayer.getBounds());
+  fitRegion(bounds, 30);
 }
