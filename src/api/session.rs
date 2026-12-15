@@ -81,7 +81,7 @@ pub const DATA_DIR_NAME: &str = ".pace-forge";
 /// 只读环境变量，不写、不创建任何东西；保留操作系统原始路径编码。
 pub(crate) fn home_dir() -> PathBuf {
     // The mobile app has no desktop HOME. Keep device state with its private account data.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     if let Some(directory) = data_dir_override() {
         return directory;
     }

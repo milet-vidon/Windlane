@@ -17,28 +17,24 @@ pub(super) fn run(mut raw: Vec<String>) -> Result<(), String> {
     let config =
         windlane::config::load(path.as_deref()).map_err(|e| format!("配置加载失败：\n  - {e}"))?;
     windlane::config::store(config);
-    dispatch(args::parse(&raw)?);
-    Ok(())
+    dispatch(args::parse(&raw)?)
 }
 
-fn serve(address: Option<&str>) {
+fn serve(address: &str) {
     if let Some(line) = windlane::config::non_default_line() {
         println!("非默认开关: {line}");
     }
-    let result = match address {
-        Some(addr) => windlane::web::serve(addr),
-        None => windlane::web::serve_desktop(),
-    };
+    let result = windlane::web::serve(address);
     if let Err(e) = result {
         eprintln!("启动失败: {e}");
         std::process::exit(terminal::exit_code_for(&e));
     }
 }
 
-fn dispatch(command: Command<'_>) {
+fn dispatch(command: Command<'_>) -> Result<(), String> {
     match command {
-        Command::Desktop => serve(None),
-        Command::Web(addr) => serve(Some(addr)),
+        Command::Desktop => return super::launch(),
+        Command::Web(addr) => serve(addr),
         Command::Version => println!("windlane {}", windlane::VERSION),
         Command::Help => terminal::help(),
         Command::Devices => print!("{}", windlane::api::device_table::report()),
@@ -93,4 +89,5 @@ fn dispatch(command: Command<'_>) {
         } => activity::submit(sport, score, minutes, days, yes),
         Command::ActivityRecords { sport, count } => activity::records(sport, count),
     }
+    Ok(())
 }

@@ -1,4 +1,4 @@
-# 逐风 Windlane 1.0.2 · 上游与第三方声明
+# 逐风 Windlane 1.0.3 · 上游与第三方声明
 
 ## 工程来源与改动
 
@@ -40,3 +40,9 @@
 | Leaflet | `console/src/vendor/leaflet/LICENSE` | `THIRD-PARTY-LICENSES/Leaflet-BSD-2-Clause.txt` |
 
 其他 Rust 依赖的名称与版本记录在源码的 `Cargo.lock` 中，各依赖保留自身的许可。
+
+## 桌面组件
+
+- 窗口使用 Tao，托盘使用 tray-icon，Windows 界面使用 WRY。这三个组件由 Tauri Programme 和各自的贡献者开发，随附 Apache License 2.0 全文。
+- Windows 单文件包包含 Microsoft WebView2Loader.dll，来自 Cargo 锁定的 webview2-com-sys 包。Windows 运行时由 Microsoft 提供，详见 [WebView2 发行说明](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution)。
+- Linux 动态使用系统 GTK、WebKitGTK 和 Ayatana AppIndicator。

@@ -1,5 +1,5 @@
 启动与设置
-  windlane                        启动本机控制台并尝试打开浏览器
+  windlane                        打开逐风桌面窗口
   windlane web [addr]             监听指定地址，默认 127.0.0.1:9999
   windlane devices                查看设备信息
   windlane version                查看版本

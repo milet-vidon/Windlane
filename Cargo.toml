@@ -36,7 +36,7 @@ toml = "1.1.4"
 
 [package]
 name = "windlane"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2024"
 # 依赖链把 icu_* 钉在 1.88（idna → url → ureq），低于这个版本直接编译不过。
 rust-version = "1.88"
@@ -54,7 +54,8 @@ name = "windlane"
 crate-type = ["rlib"]
 
 [features]
-default = ["cli"]
+default = ["cli", "desktop"]
+desktop = ["dep:tao", "dep:wry", "dep:tray-icon", "dep:fs2", "dep:gtk", "dep:webkit2gtk", "dep:rfd"]
 cli = []
 
 [[bin]]
@@ -89,8 +90,21 @@ webpki-roots = "1.0"
 flate2 = "1"
 rand = "0.10"
 
-# Mobile builds use the bundled webpki roots, including on Android without a PEM directory.
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+tao = { version = "0.37.3", optional = true, default-features = false, features = ["rwh_06", "x11"] }
+tray-icon = { version = "0.24.2", optional = true, default-features = false, features = ["gtk"] }
+fs2 = { version = "0.4", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
+webkit2gtk = { version = "2", optional = true, features = ["v2_38"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wry = { version = "0.57.4", optional = true, default-features = false, features = ["os-webview"] }
+rfd = { version = "0.15", default-features = false, optional = true }
+
+# Android uses the bundled webpki roots.
+[target.'cfg(not(target_os = "android"))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["native-certs"] }
 
 [profile.release]

@@ -3,7 +3,7 @@
 ## 目录约定
 
 - `src/main.rs` 只负责进程入口，`src/cli/args.rs` 解析命令，`src/cli/mod.rs` 调度执行。命令行交互与报表分别在 `terminal.rs` 和 `reports.rs`。
-- `src/web/listener.rs` 管理监听和桌面启动，`gateway.rs` 统一检查访问权限与请求来源，`dispatch.rs` 分派路由，`routes/` 负责具体处理。
+- `src/web/listener.rs` 管理本机监听，`gateway.rs` 统一检查访问权限与请求来源，`dispatch.rs` 分派路由，`routes/` 负责具体处理。
 - `modules/settings` 与 `modules/protocol` 是两个独立的 Rust 工作区成员。原有的 `PACE_*`、本机目录及存储键用于兼容旧版本。
 
 
@@ -14,7 +14,12 @@
 - `src/web/assets.rs` 将 `console/dist` 资源嵌入 Rust，发布时只需带程序和随附文件。
 - 主包、库、命令和发布工具入口均使用 `windlane`。原项目的历史记录见 `docs/notes` 与 `docs/release-notes`。
 
+- `src/desktop/` 管理桌面窗口、托盘和重复启动。Windows 使用 Tao、WRY 和 WebView2，Linux 使用 Tao、GTK 3 和 WebKitGTK。命令 `windlane web` 仍然可以显式启动 HTTP 服务。
+- `modules/mobile/` 为 Android 提供本地入口。桌面和 Android 都在本进程内启动受保护的回环监听器。启动密钥放在请求头中，禁止写入 URL 或日志。
+
 ## 构建与回归
+
+Linux 构建需要 GTK 3、WebKitGTK 4.1、Ayatana AppIndicator 的开发包及 pkg-config。仅构建命令行版本可使用 `cargo build --no-default-features --features cli`。
 
 在项目根目录运行以下命令。前端构建用 Node.js 内置模块，无需下载 npm 依赖。静态对照与打包校验使用 Python 3.12。Rust 首次构建需准备锁文件中的依赖。
 
@@ -30,43 +35,31 @@ cargo build --locked --release
 
 `console/controls-0.1.14.json` 来自上游 0.1.14 控制台 的结构快照。检查器核对字段类型、范围、默认值、选项和接口字面路径。它不检查真实账号是否能登录。请勿用真实账号做自动回归测试。
 
-### 发布包
+### 桌面发布
 
-Windows x64 使用 `x86_64-pc-windows-gnu`（MinGW-w64）或 `x86_64-pc-windows-msvc`，Linux x64 静态包使用 `x86_64-unknown-linux-musl`。以下示例在已安装对应 Rust 目标和链接器的环境执行。
+图标源文件为 `packaging/brand/windlane.svg`。修改后用 PyGObject 和 librsvg 运行 `python3 packaging/brand/render.py`，再运行 `node console/build.mjs`。
 
-```sh
-version=$(python3 tools/package_release.py version)
-revision=$(git rev-parse HEAD)
-for target in x86_64-pc-windows-gnu x86_64-unknown-linux-musl
-do
-    cargo build --locked --release --target "$target" || exit 1
-    python3 tools/package_release.py package --target "$target" --tag "v$version" --revision "$revision" --output-dir release || exit 1
-done
-```
-
-发布时将对应版本的压缩包和同名校验文件作为 GitHub Release 附件，`release/` 不纳入源码提交。
-
-本机 Linux x86_64 GNU 构建可以使用 `python3 tools/package_release.py package --target x86_64-unknown-linux-gnu` 生成压缩包。在与目标平台相同的系统上把生成的归档路径传给 `python3 tools/verify_release.py` 做离线检查。该脚本会在临时目录运行解压出的程序，只对可信的本地构建使用。
-
-浏览器样例、界面与构建细节见 [本次改版记录](docs/windlane/changes.md)。
-
-### 平台入口与签名
-
-图标源文件为 `packaging/brand/windlane.svg`。修改后用 PyGObject 和 librsvg 运行 `python3 packaging/brand/render.py`，再运行 `node console/build.mjs`。Windows GNU 构建需要 MinGW 的 windres，可用 `WINDRES` 指定路径。将 release 目录中的 windlane.exe 复制为单文件下载项即可。
-
-Linux 桌面包使用静态构建。在仓库根目录执行下列命令。
+Linux x64 的打包脚本同时生成 DEB 和便携归档。后者依赖目标机上的 GTK 和 WebKitGTK。
 
 ```sh
-binary="${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-musl/release/windlane"
+cargo build --locked --release --bin windlane --target x86_64-unknown-linux-gnu
+binary="${CARGO_TARGET_DIR:-target}/x86_64-unknown-linux-gnu/release/windlane"
 python3 packaging/linux/build_deb.py --binary "$binary" --output-dir release
 python3 packaging/linux/verify_deb.py "release/windlane_$(python3 tools/package_release.py version)_amd64.deb" --binary "$binary"
 ```
 
-Android 需要 JDK 17、SDK 35 或更新版本、NDK r28 或更新版本和两个 Rust Android 目标。在 Linux 上设置 `ANDROID_JAR`、`BUILD_TOOLS` 和 `ANDROID_NDK_HOME`，并将各目标的 CC 与 AR 指向 NDK 中对应的 API 26 clang 与 llvm-ar。发布密钥放在仓库外，通过 `WINDLANE_KEYSTORE` 和 `WINDLANE_STORE_PASS` 交给签名脚本，后续升级沿用相同证书。更新版本时同步递增 Android 的 VERSION_CODE 与 iOS 的 CFBundleVersion。
+Windows x64 交叉构建需要 MinGW-w64、windres、Python 3.11+ 和 Rust 的 GNU 目标。发布脚本将桌面程序与锁定版本的 WebView2Loader.dll 一起封装。单独复制中间目录的二进制会漏掉 DLL。测试工作流只接受手动触发，并在运行前核对 GitHub Release 附件的 SHA-256。
+
+```sh
+cargo build --locked --release --bin windlane --target x86_64-pc-windows-gnu
+python3 packaging/windows/build.py --output-dir release
+```
+
+### Android
+
+Android 需要 JDK 17、SDK 35 或更新版本、NDK r28 或更新版本和两个 Rust Android 目标。在 Linux 上设置 `ANDROID_JAR`、`BUILD_TOOLS` 和 `ANDROID_NDK_HOME`，并将各目标的 CC 与 AR 指向 NDK 中对应的 API 26 clang 与 llvm-ar。发布密钥放在仓库外，通过 `WINDLANE_KEYSTORE` 和 `WINDLANE_STORE_PASS` 交给签名脚本，后续升级沿用相同证书。更新版本时同步递增 Android 的 VERSION_CODE。
 
 ```sh
 cargo build --locked --release -p windlane-mobile --target aarch64-linux-android --target x86_64-linux-android
 python3 packaging/android/build.py --target-dir "${CARGO_TARGET_DIR:-target}" --output-dir release
 ```
-
-iPhone 设备包可用装有 Xcode 和 rustup 的 Mac 执行 `bash packaging/ios/build.sh`。产物只供编译验证，不包含 Apple 签名和描述文件。仓库的 iPhone 构建工作流只接受手动触发。

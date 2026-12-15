@@ -1,0 +1,64 @@
+name: Windows desktop smoke test
+on:
+  workflow_dispatch:
+    inputs:
+      asset:
+        description: Windows release asset ID
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 for the prebuilt executable
+        type: string
+        required: true
+      minutes:
+        description: Maximum minutes for this one manual test
+        type: choice
+        options: ['3', '2', '1']
+        default: '3'
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: ${{ fromJSON(inputs.minutes) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify prebuilt EXE
+        shell: pwsh
+        env:
+          ASSET: ${{ inputs.asset }}
+          EXPECTED: ${{ inputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:ASSET -notmatch '^\d+$' -or $env:EXPECTED -notmatch '^[0-9a-f]{64}$') { throw 'Invalid build ID' }
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/assets/$env:ASSET"
+          $headers = @{Authorization="Bearer $env:GH_TOKEN"; Accept='application/octet-stream'}
+          Invoke-WebRequest -Uri $uri -Headers $headers -OutFile Windlane.exe -TimeoutSec 35
+          if ((Get-FileHash .\Windlane.exe -Algorithm SHA256).Hash -ne $env:EXPECTED) { throw 'Unexpected EXE digest' }
+      - name: Check WebView2 on the disposable runner
+        shell: pwsh
+        run: |
+          $app = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
+          if (-not (Test-Path "$app\*\msedgewebview2.exe")) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup -TimeoutSec 20
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
+              throw 'Unexpected WebView2 bootstrapper signature'
+            }
+            Start-Process $setup -ArgumentList '/silent','/install' -Wait
+          }
+      - name: Open, restore and close the native window
+        shell: pwsh
+        run: ./packaging/windows/smoke.ps1 -Exe ./Windlane.exe -OutputDirectory ./evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          path: evidence
+          name: desktop-smoke
+          retention-days: 1
+          if-no-files-found: ignore

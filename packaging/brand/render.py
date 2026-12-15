@@ -10,8 +10,8 @@ DIR = Path(__file__).resolve().parent
 SVG = (DIR / "windlane.svg").read_text(encoding="utf-8")
 
 
-def render(width, *, square=False):
-    data = SVG.replace('rx="224"', 'rx="0"') if square else SVG
+def render(width):
+    data = SVG
     pixbuf = Rsvg.Handle.new_from_data(data.encode()).get_pixbuf()
     if width != pixbuf.get_width():
         pixbuf = pixbuf.scale_simple(width, width, 3)
@@ -29,7 +29,6 @@ def main():
         body += data
         offset += len(data)
     (DIR / "windlane.ico").write_bytes(directory + body)
-    (DIR / "mobile.png").write_bytes(render(1024, square=True))
     (DIR / "icon.png").write_bytes(render(256))
 
 

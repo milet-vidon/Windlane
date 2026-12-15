@@ -25,7 +25,7 @@ if (version !== rust.split('[package]')[1].match(/^version = "(.+)"/m)?.[1]) thr
 const repoFile = name => readFileSync(new URL('../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const badge = repoFile('packaging/brand/windlane.svg');
 const mark = badge.match(/<g transform="[^"]+">([\s\S]*?)<\/g>/)[1];
-const notices = ['THIRD-PARTY.md','LICENSE','THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt','console/src/vendor/leaflet/LICENSE']
+const notices = ['THIRD-PARTY.md','LICENSE','THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt','console/src/vendor/leaflet/LICENSE','THIRD-PARTY-LICENSES/Apache-2.0.txt']
   .map(name => repoFile(name).split('\n').map(line => line.trimEnd()).join('\n')).join('\n\n').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 const html = read('index.html').replace(/<!-- section:([a-z-]+) -->/g, (_, part) => read('sections/'+part+'.html')).replaceAll('{{version}}',version)
   .replace('{{mark}}',mark.replaceAll('#ffffff','currentColor').replaceAll('#ffe573','var(--mark-tail, currentColor)'))

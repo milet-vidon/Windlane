@@ -1,109 +1,78 @@
 #!/usr/bin/env python3
-"""Check a trusted local Windlane .deb offline. Never installs or runs its binary."""
+"""Check the local Windlane Debian package and portable tarball without launching either."""
 
 import argparse
+import configparser
 from pathlib import Path
+import stat
 import subprocess
+import tarfile
 import tempfile
-import time
-import tomllib
+
+from build_deb import DEPENDS, MENU, Files, payload, portable_files, version
 
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-FAKE_APP = """#!/usr/bin/python3 -I
-from pathlib import Path
-import fcntl
-import signal
-import subprocess
-
-with (Path.home() / "owner").open("a") as lock:
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        owner = True
-    except BlockingIOError:
-        owner = False
-    subprocess.run(["xdg-open", "http://127.0.0.1:9999/"], check=True)
-    if owner:
-        signal.pause()
-"""
-FAKE_BROWSER = """#!/bin/sh
-printf '%s\\n' "$1" >> "$HOME/opened"
-"""
+def check_menu(path: Path) -> None:
+    subprocess.run(["desktop-file-validate", path], check=True)
+    desktop = configparser.ConfigParser(interpolation=None)
+    desktop.read(path, encoding="utf-8")
+    entry = desktop["Desktop Entry"]
+    required = {
+        "Exec": "/usr/bin/windlane",
+        "TryExec": "/usr/bin/windlane",
+        "Icon": "windlane",
+        "Terminal": "false",
+        "StartupWMClass": "Windlane",
+    }
+    if any(entry.get(k) != v for k, v in required.items()) or "Actions" in entry:
+        raise ValueError("expected a direct graphical desktop launch")
 
 
-def check_menu(root: Path) -> None:
-    launcher = root / "usr/lib/windlane/desktop-launch"
-    binary = root / "usr/bin/windlane"
-    if launcher.read_bytes() != (HERE / "desktop-launch").read_bytes():
-        raise ValueError("the launcher differs from the checked-out version")
-    home = root / "Temporary profile"
-    home.mkdir()
-    browser = home / "xdg-open"
-    browser.write_text(FAKE_BROWSER)
-    browser.chmod(0o755)
-    binary.write_text(FAKE_APP)
-    env = {"HOME": str(home), "PATH": str(home)}
-
-    def wait_for(count: int) -> None:
-        for _ in range(100):
-            log = home / "opened"
-            if log.exists() and log.read_text().splitlines() == ["http://127.0.0.1:9999/"] * count:
-                return
-            time.sleep(0.05)
-        raise RuntimeError("browser activation timed out")
-
-    def menu(action: str) -> None:
-        subprocess.run([launcher, action], env=env, check=True, timeout=6)
-
-    menu("stop")
-    with subprocess.Popen([launcher, "start"], env=env) as desktop:
-        try:
-            wait_for(1)
-            menu("start")
-            wait_for(2)
-            if desktop.poll() is not None:
-                raise RuntimeError("desktop session exited during repeat activation")
-            menu("stop")
-            if desktop.wait(timeout=5):
-                raise RuntimeError("desktop session failed to stop cleanly")
-        finally:
-            if desktop.poll() is None:
-                desktop.terminate()
-    # A process started outside the menu must outlive the desktop stop action.
-    with subprocess.Popen([binary], env=env) as other:
-        try:
-            wait_for(3)
-            menu("start")
-            wait_for(4)
-            menu("stop")
-            if other.poll() is not None:
-                raise RuntimeError("stop affected an independently started process")
-        finally:
-            other.terminate()
-
-
-def verify(package: Path, binary: Path) -> None:
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    for field, value in (("Package", "windlane"), ("Version", version), ("Architecture", "amd64")):
+def check_debian(package: Path, release: str, expected: Files) -> None:
+    fields = {"Package": "windlane", "Version": release, "Architecture": "amd64", "Depends": DEPENDS}
+    for field, value in fields.items():
         actual = subprocess.check_output(["dpkg-deb", "-f", package, field], text=True).strip()
         if actual != value:
             raise ValueError(f"invalid {field} in package")
     with tempfile.TemporaryDirectory(prefix="windlane-deb-") as tmp:
         root = Path(tmp)
         subprocess.run(["dpkg-deb", "--raw-extract", package, root], check=True)
+        names = {p.relative_to(root).as_posix() for p in root.rglob("*") if not p.is_dir() or p.is_symlink()}
+        if names != set(expected) | {"DEBIAN/control", "DEBIAN/md5sums"}:
+            raise ValueError("unexpected package or control files")
+        for name, (contents, mode) in expected.items():
+            path = root / name
+            if path.lstat().st_mode != stat.S_IFREG | mode or path.read_bytes() != contents:
+                raise ValueError(f"invalid Debian payload at {name}")
         subprocess.run(["md5sum", "--check", "--quiet", "DEBIAN/md5sums"], cwd=root, check=True)
-        desktop = root / "usr/share/applications/windlane.desktop"
-        subprocess.run(["desktop-file-validate", desktop], check=True)
-        for dst, src in (
-            (root / "usr/bin/windlane", binary),
-            (desktop, HERE / "windlane.desktop"),
-            (root / "usr/share/icons/hicolor/scalable/apps/windlane.svg", HERE.parent / "brand/windlane.svg"),
-        ):
-            if dst.read_bytes() != src.read_bytes():
-                raise ValueError(f"incorrect package content at {dst}")
-        check_menu(root)
-    print("Verified Debian metadata, files, desktop menu, repeated activation and isolated shutdown.")
+        check_menu(root / MENU)
+
+
+def check_portable(package: Path, release: str, expected: Files) -> None:
+    prefix = f"windlane-v{release}-linux-x86_64"
+    files = {f"{prefix}/{name}": value for name, value in expected.items()}
+    dirs = {prefix, f"{prefix}/THIRD-PARTY-LICENSES"}
+    with tarfile.open(package, "r:gz") as archive:
+        for item in archive:
+            if item.name in dirs and item.isdir() and item.mode == 0o755:
+                dirs.remove(item.name)
+                continue
+            if not item.isfile() or item.name not in files:
+                raise ValueError(f"unexpected portable archive entry {item.name}")
+            data, mode = files.pop(item.name)
+            if item.size != len(data) or item.mode != mode or archive.extractfile(item).read() != data:
+                raise ValueError(f"invalid portable payload at {item.name}")
+        if dirs or files:
+            raise ValueError("incomplete portable archive")
+
+
+def verify(package: Path, binary: Path) -> None:
+    release = version()
+    portable = package.with_name(f"windlane-v{release}-linux-x86_64.tar.gz")
+    files = payload(binary)
+    check_debian(package, release, files)
+    check_portable(portable, release, portable_files(files))
+    print("Verified the native Linux executable, runtime dependencies, desktop entry, icons and both packages.")
 
 
 if __name__ == "__main__":

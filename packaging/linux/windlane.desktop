@@ -2,19 +2,14 @@
 Type=Application
 Name=Windlane
 Name[zh_CN]=逐风 Windlane
-Comment=Open the route planner and activity history in your browser
-Comment[zh_CN]=在浏览器中查看路线规划和跑步记录
-Exec=/usr/lib/windlane/desktop-launch start
+Comment=Plan running routes and view activity history
+Comment[zh_CN]=规划跑步路线并查看历史记录
+Exec=/usr/bin/windlane
 TryExec=/usr/bin/windlane
 Icon=windlane
 Terminal=false
 StartupNotify=false
+StartupWMClass=Windlane
 Categories=Utility;
 Keywords=Running;Routes;History;Windlane;
 Keywords[zh_CN]=跑步;路线;历史记录;逐风;
-Actions=Stop;
-
-[Desktop Action Stop]
-Name=Stop Windlane desktop
-Name[zh_CN]=关闭逐风桌面版
-Exec=/usr/lib/windlane/desktop-launch stop

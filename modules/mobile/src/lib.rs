@@ -1,4 +1,4 @@
-//! A process-wide loopback server for the Android and iOS shells.
+//! A process-wide loopback server for the Android application.
 use std::ffi::{CStr, CString, c_char};
 use std::path::Path;
 use std::ptr;
