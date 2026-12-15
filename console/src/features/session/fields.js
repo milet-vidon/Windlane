@@ -69,13 +69,12 @@ function readDur(dist) {
   return d;
 }
 
-/// 海拔区间：两个都填、且上界大于下界 1m 以上才发。
-/// 后端 parse_alt_range 会再校验一次，这里只是不把明显没意义的请求发出去。
+// 与后端 checked_alt_range 一致，手动区间有效时整组优先。
 function altBody() {
   const lo = parseFloat($('rAltMin').value);
   const hi = parseFloat($('rAltMax').value);
-  if (!isFinite(lo) || !isFinite(hi) || hi <= lo + 1) return {};
-  return { altMin: lo, altMax: hi };
+  if (lo > -500 && hi < 9000 && hi > lo + 1) return { altMin: lo, altMax: hi };
+  return { altMin: 35, altMax: 49 };
 }
 
 function syncDurHint() {

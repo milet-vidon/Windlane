@@ -32,6 +32,7 @@ $('planBtn').onclick = async () => {
         preferRoads: !$('rNoRoads').checked,
         sportType: parseInt($('rRunMode').value, 10) || 1,
         runMode: (parseInt($('rRunMode').value, 10) || 1) === 1 ? 1 : 2,
+        ...altBody(),
         startAtMs: (st ? st.startMs : undefined),
         ...locBody(),
         ...historyAreaBody(),

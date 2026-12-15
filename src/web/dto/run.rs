@@ -131,8 +131,7 @@ impl PlanForm {
 
     /// 海拔区间 `[lo, hi]`；上下界搞反、只填一个、超出地形范围都当没填。
     pub(crate) fn alt_range(&self) -> Option<(f64, f64)> {
-        let (lo, hi) = (self.alt_min?, self.alt_max?);
-        (hi > lo + 1.0 && lo > -500.0 && hi < 9000.0).then_some((lo, hi))
+        crate::api::submit::checked_alt_range((self.alt_min?, self.alt_max?))
     }
 
     /// 手绘轨迹（BD-09 之前的口径由调用方转换）。

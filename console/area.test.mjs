@@ -31,7 +31,7 @@ function setup(fences=venues) {
     histRoute:{pts:[[30.2,110.2],[30.2,110.3]]}, histLayer:null,
     previewLayer:null, trackLayer:null, lastFence:null, lastCheckpoints:[], map:null, layer:null,
     clearTimeout, syncVenues(){}, renderHistInfo(){}, stopReplay(){}, stopOtherMapModes(){},
-    setOut(text){messages.push(text);}, esc:String, busy(btn,state){btn.disabled=state;}, readDur:()=>12,
+    setOut(text){messages.push(text);}, esc:String, busy(btn,state){btn.disabled=state;}, readDur:()=>12, altBody:()=>({}),
     historyMissing:()=>false, resolveStartAt:async()=>null, submitMode:()=>'history', routeCustomPath:()=>[],
     api:(url,options)=>new Promise(resolve=>calls.push({url,options,resolve})),
     drawPreview:(coords,fence,points)=>drawn.push(points)

@@ -145,7 +145,7 @@ pub struct RunParams {
     /// 选择被静默改写。issue #37 起默认 `false`（走路网/按序串点），操场是
     /// 显式选项：CLI 用 `PACE_PREFER_STADIUM=1`、web 用 mode=stadium 打开。
     pub prefer_stadium: bool,
-    /// 海拔区间 `(最低, 最高)`，米。`None` 用默认 42±21m。
+    /// 手动海拔区间 `(最低, 最高)`，米。缺省使用 [`crate::api::submit::DEFAULT_ALT_RANGE_M`]。
     pub alt_range: Option<(f64, f64)>,
     /// 自由跑 / 户外跑：不拉围栏、不拉打卡点，轨迹绕锚点自由生成，
     /// 提交报文**省略** `fivePointJson`（OBS 明细仍发空数组 envelope）。

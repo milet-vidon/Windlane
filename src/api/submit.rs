@@ -129,10 +129,17 @@ use crate::track::TrackPoint;
 /// 会让「慢跑 3 公里」和「快跑 3 公里」报出同一个卡路里，与同时上报的
 /// 配速、步频自相矛盾（官方用的是按配速分档的公式，这里对齐）。
 pub const DEFAULT_WEIGHT_KG: f64 = 68.0;
+/// 未指定有效海拔区间时使用的最低、最高海拔（米）。
+pub const DEFAULT_ALT_RANGE_M: (f64, f64) = (35.0, 49.0);
 /// 最长允许跑步时长（秒）。
 pub const MAX_RUN_TIME: i64 = 7200;
 /// 最少步数。
 pub const MIN_STEPS: i32 = 2000;
+
+/// 表单和直接构建轨迹的调用方共用同一套海拔校验。
+pub(crate) fn checked_alt_range((lo, hi): (f64, f64)) -> Option<(f64, f64)> {
+    (lo > -500.0 && hi < 9000.0 && hi > lo + 1.0).then_some((lo, hi))
+}
 
 /// 构建参数。
 #[derive(Debug, Clone)]
@@ -169,12 +176,7 @@ pub struct SubmitParams {
     pub geo_fences_json: String,
     /// 累计爬升（米）。
     pub total_ascent: i32,
-    /// 海拔区间 `(最低, 最高)`，米。`None` 用默认 150±8m（142~158，取自真机
-    /// `bdA` 实测 142.4~158.5）。
-    ///
-    /// 不同校区海拔差得远（沿海 5m、高原 2000m 以上），写死一个基准值
-    /// 等于把「在哪跑」这件事暴露出来。给定区间后基准取中点、幅值按
-    /// 半宽分配，生成的序列保证落在区间内。
+    /// 手动海拔区间 `(最低, 最高)`，米。未填或无效时使用 [`DEFAULT_ALT_RANGE_M`]。
     pub alt_range: Option<(f64, f64)>,
 }
 
@@ -1111,40 +1113,19 @@ pub fn point_json_full(
     // 定位时刻（可读串）。恒空串等于「这些点没有定位时间」。
     let gain_time = fmt_run_time(p.time_ms);
 
-    // 海拔。
-    //
-    // 真机这条记录（东北某平原校区）的 `bdA` 实测 142.4~158.5m，首点
-    // 158.0、末点 156.3，全程起伏 ±8m——是气压计/GPS 高程的传感器噪声，
-    // 不是地形。所以在 145m 量级的基准上叠三条不同周期的正弦。
-    //
-    // 早先的默认基准是 42±21m（沿海取值），而调用方一旦按别处的海拔传一个
-    // 区间进来（比如 2502~2640），整条轨迹的 `bdA` 就飞到两千米以上，和
-    // 坐标所在的东北某平原校区差一个数量级，`laps_json` 的 `endAltAbs` 也跟着错。
-    // 现在默认值改成真机实测区间。
-    //
-    // 幅值分配的真实依据（`evidence/obs_real_20261002.json` 逐点算出来的）：
-    // 相邻点 |ΔbdA| 均值 1.13m、中位 0.8m、p90 2.9m、最大 4.7m，全程累计
-    // 爬升 62.99m / 下降 64.69m，也就是**每公里约 37m 爬升**。早先按「相邻点
-    // 只能动几十厘米」估的（那相对我们是 6.7m/km），爬升只有真机的 1/5，
-    // 圈数据的 `elevationGain` 跟着偏小 4 倍。
-    //
-    // 现在按同一组统计量配：慢项管整条十几米的漂移，中项给 0.3rad/点的
-    // 起伏，快项给接近 1rad/点的高频抖动——三项叠加后相邻点平均变化
-    // ≈1.2m、最大 ≈2.5m，累计爬升 ≈38m/km，与真机同量级。
+    // 优先使用有效的手动区间。两种区间都由上下界推算基准与幅度。
+    let (lo, hi) = alt_range
+        .and_then(checked_alt_range)
+        .unwrap_or(DEFAULT_ALT_RANGE_M);
+    let base = f64::midpoint(lo, hi);
+    let half = (hi - lo) / 2.0;
     // 相位由 seed 定，同 seed 可复现。
     let ph = |k: u64| {
         ((seed ^ k).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f64 / 16_777_216.0
             * std::f64::consts::TAU
     };
     let fi = idx as f64;
-    // 幅值分配：慢项 45% 管整条十几米漂移，中项 30%、快项 25% 管逐点抖动。
-    // 三项加起来正好等于半宽，理论极值就是区间边界，所以 clamp 几乎不触发
-    // ——clamp 一旦触发会在边界压出一排平点，那才是明显的假。
-    let (base, half, lo, hi) = match alt_range {
-        Some((lo, hi)) if hi > lo + 1.0 => (f64::midpoint(lo, hi), (hi - lo) / 2.0, lo, hi),
-        // 默认：真机 `bdA` 实测 142.4~158.5，取 150 ± 8
-        _ => (150.0, 8.0, 142.0, 158.0),
-    };
+    // 慢、中、快三项分别占半宽的 45%、30%、25%。
     // 噪声项是**传感器噪声**，绝对量级（±2.4m / ±2.0m），不随海拔区间放大：
     // 传一个 200~260m 的高原区间进去时，地形漂移该变大，但气压计抖动不会
     // 跟着变成 ±8m——那会让相邻点跳近 20 米，比真机假得多。
@@ -2862,12 +2843,7 @@ mod tests {
         assert!(tt.last().unwrap() > &tt[0], "totalTime 要能表达时间进度");
     }
 
-    /// 采样点字段值域必须落在真机观测范围内，且相互自洽。
-    ///
-    /// 这条测试锁的是「注释声称 vs 代码实际」，同时把取值区间钉在真机样本
-    /// `evidence/obs_real_20261002.json` 上：`count` 实测 40~53、`bdA`
-    /// 实测 142.4~158.5（东北某平原校区）、`radius` 实测 1.4~2.3。早先按 10~34 /
-    /// 20~64 / 3.6~4.3 生成，三处都与真机差一截。
+    /// 采样点海拔须落在默认区间，卫星数和定位半径须落在真机观测范围。
     ///
     /// 同时锁 `speed`(km/h) 与 `bdS`(m/s) 的单位关系：这两个字段早先各夹
     /// 各的区间，速度落在两端时 `speed/3.6` 和 `bdS` 对不上。
@@ -2901,10 +2877,10 @@ mod tests {
             uniq.len()
         );
 
-        // ② 海拔：真机 142.4~158.5（东北某平原校区），相邻点不许跳变
+        // ② 默认海拔在 35～49 米之间，相邻点不许跳变。
         let alts: Vec<f64> = arr.iter().map(|p| p["bdA"].as_f64().unwrap()).collect();
         for &a in &alts {
-            assert!((142.0..=158.5).contains(&a), "bdA={a} 超出真机 142~158");
+            assert!((35.0..=49.0).contains(&a), "bdA={a} 超出默认海拔区间");
         }
         let spread = alts.iter().cloned().fold(f64::MIN, f64::max)
             - alts.iter().cloned().fold(f64::MAX, f64::min);
@@ -3073,21 +3049,17 @@ mod tests {
                 )
             })
             .collect();
-        let mut params_point_shape_tests = params_point_shape_tests();
-        // 给反了：应当忽略，退回默认 150±8（真机 bdA 实测 142.4~158.5）
-        params_point_shape_tests.alt_range = Some((300.0, 100.0));
-        let sim = test_sim(&params_point_shape_tests, &pts);
-        let sub = build(&params_point_shape_tests, &pts, &[], &sim).unwrap();
-        let mean = sub
-            .points
-            .iter()
-            .map(|p| p["bdA"].as_f64().unwrap())
-            .sum::<f64>()
-            / sub.points.len() as f64;
-        assert!(
-            (mean - 150.0).abs() < 12.0,
-            "反向区间应退回默认基准 150，实际均值 {mean:.1}"
-        );
+        let points = |range| build_points(&pts, &[], pts[0].time_ms, range).unwrap();
+        let default_points = points(Some((35.0, 49.0)));
+        for range in [
+            None,
+            Some((300.0, 100.0)),
+            Some((100.0, 101.0)),
+            Some((-500.0, 100.0)),
+            Some((100.0, 9000.0)),
+        ] {
+            assert_eq!(points(range), default_points, "应退回默认区间：{range:?}");
+        }
     }
 
     #[test]
@@ -5012,7 +4984,7 @@ mod tests {
             let r = q["radius"].as_f64().unwrap();
             assert!((1.4..=2.3).contains(&r), "第 {i} 点 radius={r}");
             let a = q["bdA"].as_f64().unwrap();
-            assert!((142.0..=158.5).contains(&a), "第 {i} 点 bdA={a}");
+            assert!((35.0..=49.0).contains(&a), "第 {i} 点 bdA={a}");
             let b = q["bdD"].as_f64().unwrap();
             assert!((0.0..360.0).contains(&b), "第 {i} 点 bdD={b}");
             let qn = q["queueNum"].as_i64().unwrap();
@@ -5138,7 +5110,7 @@ mod tests {
         );
     }
 
-    /// 圈数据的海拔基准跟着点位走（真机 endAltAbs 146.6，不是两千多）。
+    /// 圈末绝对海拔与轨迹点使用同一默认区间。
     #[test]
     fn laps_altitude_follows_real_elevation() {
         let (p, _t, pts, _segs, laps) = build_all();
@@ -5159,8 +5131,8 @@ mod tests {
         for l in &laps {
             let abs = l["endAltAbs"].as_f64().unwrap();
             assert!(
-                (140.0..=160.0).contains(&abs),
-                "endAltAbs={abs} 不在真机海拔区间（东北某平原校区 ~145m）"
+                (35.0..=49.0).contains(&abs),
+                "endAltAbs={abs} 不在默认海拔区间"
             );
             let gain = l["elevationGain"].as_f64().unwrap();
             assert!(

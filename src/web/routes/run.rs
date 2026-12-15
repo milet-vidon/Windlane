@@ -441,7 +441,7 @@ fn respond_local(
         sel_run_time_sec: crate::number::f64_to_i64(total_sec as f64 * 0.9).unwrap_or(0),
         policy: "preview".into(),
         run_area_id: 0,
-        alt_range: None,
+        alt_range: f.alt_range(),
         geo_fences_json: "[]".into(),
         total_ascent: 0,
     };
