@@ -363,7 +363,7 @@ pub(crate) fn handle_netcheck(request: tiny_http::Request) -> Result<(), Error> 
         let (ok, detail) = match ureq::get(&format!("{host}?data={enc}"))
             .set(
                 "User-Agent",
-                concat!("Windlane/", env!("CARGO_PKG_VERSION"), " (netcheck)"),
+                concat!("Windlane/", env!("WINDLANE_VERSION"), " (netcheck)"),
             )
             .timeout(Duration::from_secs(8))
             .call()
@@ -389,7 +389,7 @@ pub(crate) fn handle_netcheck(request: tiny_http::Request) -> Result<(), Error> 
     let (ok, detail) = match ureq::get(tile)
         .set(
             "User-Agent",
-            concat!("Windlane/", env!("CARGO_PKG_VERSION"), " (netcheck)"),
+            concat!("Windlane/", env!("WINDLANE_VERSION"), " (netcheck)"),
         )
         .set("Referer", "https://www.amap.com/")
         .timeout(Duration::from_secs(6))

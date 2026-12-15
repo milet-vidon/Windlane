@@ -119,10 +119,10 @@ try {
     $port = $listeners[0].LocalPort
     $origin = "http://127.0.0.1:$port"
     $health = Invoke-RestMethod "$origin/api/health" -NoProxy -MaximumRedirection 0 -TimeoutSec 3
-    if ($health.data.product -ne 'windlane' -or $health.data.version -ne '1.0.3') { throw 'Unexpected app identity' }
+    if ($health.data.product -ne 'windlane' -or $health.data.version -ne '1.0') { throw 'Unexpected app identity' }
     $accounts = Invoke-WebRequest "$origin/api/accounts" -NoProxy -MaximumRedirection 0 -TimeoutSec 3 -SkipHttpErrorCheck
     if ($accounts.StatusCode -ne 401) { throw 'Expected 401 for unauthenticated account access' }
-    Write-Evidence 'PASS loopback-only health 1.0.3 and protected accounts (401)'
+    Write-Evidence 'PASS loopback-only health 1.0 and protected accounts (401)'
 
     Start-Sleep -Seconds 3
     try {

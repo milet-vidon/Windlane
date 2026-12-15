@@ -19,7 +19,8 @@ def main():
     parser.add_argument('--output-dir', type=Path, default=Path('release'))
     args = parser.parse_args()
     binary = args.target_dir.resolve() / TARGET / 'release/windlane.exe'
-    version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
+    semver = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
+    version = '1.0' if semver == '1.0.0' else semver
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
          '--filter-platform', TARGET], cwd=ROOT))
@@ -37,7 +38,7 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         rc = Path(temp) / 'windlane.o'
         defines = [f'-DWL_{key}={val}' for key, val in zip(
-            ('MAJOR', 'MINOR', 'PATCH'), version.split('.'), strict=True)]
+            ('MAJOR', 'MINOR', 'PATCH'), semver.split('.'), strict=True)]
         subprocess.run([env.get('WINDRES', 'x86_64-w64-mingw32-windres'),
                         '--codepage=65001', '--output-format=coff', *defines,
                         f'-DWL_VERSION={version}', 'packaging/windows/windlane.rc', rc],

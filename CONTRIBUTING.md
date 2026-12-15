@@ -35,6 +35,12 @@ cargo build --locked --release
 
 `console/controls-0.1.14.json` 来自上游 0.1.14 控制台 的结构快照。检查器核对字段类型、范围、默认值、选项和接口字面路径。它不检查真实账号是否能登录。请勿用真实账号做自动回归测试。
 
+### 发布版本与许可
+
+对外版本为 `1.0`，对应 Cargo 和前端包版本 `1.0.0`。发布前运行 `python3 tools/package_release.py version --tag v1.0`，核对标签与应用显示一致。Debian 版本保留 epoch `1:`，以便覆盖升级此前发布的包。
+
+依赖变更后在已下载各目标依赖的环境中运行 `python3 tools/bundled_licenses.py`，再执行 `node console/build.mjs` 生成应用内声明。发布前用 `python3 tools/bundled_licenses.py --check` 校验，并人工复核没有独立许可文件的条目。
+
 ### 桌面发布
 
 图标源文件为 `packaging/brand/windlane.svg`。修改后用 PyGObject 和 librsvg 运行 `python3 packaging/brand/render.py`，再运行 `node console/build.mjs`。
@@ -57,7 +63,7 @@ python3 packaging/windows/build.py --output-dir release
 
 ### Android
 
-Android 需要 JDK 17、SDK 35 或更新版本、NDK r28 或更新版本和两个 Rust Android 目标。在 Linux 上设置 `ANDROID_JAR`、`BUILD_TOOLS` 和 `ANDROID_NDK_HOME`，并将各目标的 CC 与 AR 指向 NDK 中对应的 API 26 clang 与 llvm-ar。发布密钥放在仓库外，通过 `WINDLANE_KEYSTORE` 和 `WINDLANE_STORE_PASS` 交给签名脚本，后续升级沿用相同证书。更新版本时同步递增 Android 的 VERSION_CODE。
+Android 需要 JDK 17、SDK 35 或更新版本、NDK r28 或更新版本和两个 Rust Android 目标。在 Linux 上设置 `ANDROID_JAR`、`BUILD_TOOLS` 和 `ANDROID_NDK_HOME`，并将各目标的 CC 与 AR 指向 NDK 中对应的 API 26 clang 与 llvm-ar。发布密钥放在仓库外，用 `WINDLANE_KEYSTORE` 指定密钥库，用 `WINDLANE_STORE_PASS_FILE` 指定仓库外仅本人可读的口令文件。签名脚本也兼容 `WINDLANE_STORE_PASS` 环境变量。后续升级沿用相同证书。更新版本时同步递增 Android 的 VERSION_CODE。
 
 ```sh
 cargo build --locked --release -p windlane-mobile --target aarch64-linux-android --target x86_64-linux-android

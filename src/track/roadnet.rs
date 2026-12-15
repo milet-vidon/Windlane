@@ -86,7 +86,7 @@ fn post_one(host: &str, body: &str) -> Result<String, Error> {
     match ureq::post(host)
         .set(
             "User-Agent",
-            concat!("Windlane/", env!("CARGO_PKG_VERSION"), " (route planning)"),
+            concat!("Windlane/", env!("WINDLANE_VERSION"), " (route planning)"),
         )
         .set("Content-Type", "application/x-www-form-urlencoded")
         .timeout(HOST_TIMEOUT)

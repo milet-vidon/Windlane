@@ -45,6 +45,8 @@ def package_version(tag: str | None = None) -> str:
     version = package.get("version")
     if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
         raise ValueError("Cargo.toml must contain a valid package version")
+    if version == "1.0.0":
+        version = "1.0"
     if tag is not None and tag != f"v{version}":
         raise ValueError(f"release tag {tag!r} must match Cargo.toml version v{version}")
     return version
@@ -179,7 +181,7 @@ def make_package(args: argparse.Namespace) -> tuple[Path, Path]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    version_parser = commands.add_parser("version", help="print Cargo.toml's package version")
+    version_parser = commands.add_parser("version", help="print the public release version")
     version_parser.add_argument("--tag", help="require a release tag matching v<version>")
     package_parser = commands.add_parser("package", help="archive one supported target's binary")
     package_parser.add_argument("--target", choices=TARGETS, required=True)

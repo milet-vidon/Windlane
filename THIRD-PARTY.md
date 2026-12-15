@@ -1,4 +1,4 @@
-# 逐风 Windlane 1.0.3 · 上游与第三方声明
+# 逐风 Windlane 1.0 · 上游与第三方声明
 
 ## 工程来源与改动
 
@@ -38,8 +38,19 @@
 | pace-forge 的 MIT 部分 | `LICENSE` | `LICENSE` |
 | NekoSportsWorldTool 衍生代码 | `THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt` | `THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt` |
 | Leaflet | `console/src/vendor/leaflet/LICENSE` | `THIRD-PARTY-LICENSES/Leaflet-BSD-2-Clause.txt` |
+| Rust 依赖及内嵌数据 | `THIRD-PARTY-LICENSES/Bundled-dependencies.txt` | `THIRD-PARTY-LICENSES/Bundled-dependencies.txt` |
 
-其他 Rust 依赖的名称与版本记录在源码的 `Cargo.lock` 中，各依赖保留自身的许可。
+独立可执行文件可在应用内查看声明。Android 安装包将声明放在 `assets/` 下。Linux 安装包将声明放在 `/usr/share/doc/windlane/` 下。
+
+## Rust 依赖与数据
+
+[随附的依赖声明](THIRD-PARTY-LICENSES/Bundled-dependencies.txt) 汇集了各目标平台的常规依赖、源码链接及相应软件包提供的许可文件。各平台实际使用其中一部分。版本由 `Cargo.lock` 锁定。标有 `[manifest only]` 的包未附独立许可文件，索引列出其清单声明和来源。
+
+- `webpki-roots` 提供的信任根数据采用 CDLA-Permissive-2.0，随附协议全文。
+- `subtle` 使用 BSD-3-Clause，`rustls-webpki` 和 `untrusted` 使用 ISC。ICU4X 等组件适用 Unicode License v3。各组件的许可原文及版权声明见随附文件。
+- Linux 托盘依赖链中的 `option-ext` 采用 MPL 2.0，可获取[对应版本的源码](https://crates.io/api/v1/crates/option-ext/0.2.0/download)。
+
+开发者可在本地已缓存各平台所需 Cargo 包的环境中运行 `python3 tools/bundled_licenses.py` 重新生成声明，用 `python3 tools/bundled_licenses.py --check` 校验。
 
 ## 桌面组件
 

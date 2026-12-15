@@ -42,5 +42,5 @@ pub use windlane_settings as config;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-/// 协议层版本。
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 用户可见的应用版本，与 Release 标签一致。
+pub const VERSION: &str = env!("WINDLANE_VERSION");

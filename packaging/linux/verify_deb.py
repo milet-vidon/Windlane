@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from build_deb import DEPENDS, MENU, Files, payload, portable_files, version
+from build_deb import DEPENDS, MENU, Files, debian_version, payload, portable_files, version
 
 
 def check_menu(path: Path) -> None:
@@ -29,11 +29,17 @@ def check_menu(path: Path) -> None:
 
 
 def check_debian(package: Path, release: str, expected: Files) -> None:
-    fields = {"Package": "windlane", "Version": release, "Architecture": "amd64", "Depends": DEPENDS}
+    fields = {
+        "Package": "windlane",
+        "Version": debian_version(release),
+        "Architecture": "amd64",
+        "Depends": DEPENDS,
+    }
     for field, value in fields.items():
         actual = subprocess.check_output(["dpkg-deb", "-f", package, field], text=True).strip()
         if actual != value:
             raise ValueError(f"invalid {field} in package")
+    subprocess.run(["dpkg", "--compare-versions", fields["Version"], "gt", "1.0.3"], check=True)
     with tempfile.TemporaryDirectory(prefix="windlane-deb-") as tmp:
         root = Path(tmp)
         subprocess.run(["dpkg-deb", "--raw-extract", package, root], check=True)
@@ -51,7 +57,7 @@ def check_debian(package: Path, release: str, expected: Files) -> None:
 def check_portable(package: Path, release: str, expected: Files) -> None:
     prefix = f"windlane-v{release}-linux-x86_64"
     files = {f"{prefix}/{name}": value for name, value in expected.items()}
-    dirs = {prefix, f"{prefix}/THIRD-PARTY-LICENSES"}
+    dirs = {(Path(prefix) / parent).as_posix() for name in expected for parent in Path(name).parents}
     with tarfile.open(package, "r:gz") as archive:
         for item in archive:
             if item.name in dirs and item.isdir() and item.mode == 0o755:
@@ -72,7 +78,7 @@ def verify(package: Path, binary: Path) -> None:
     files = payload(binary)
     check_debian(package, release, files)
     check_portable(portable, release, portable_files(files))
-    print("Verified the native Linux executable, runtime dependencies, desktop entry, icons and both packages.")
+    print(f"Verified Linux {release} (Debian {debian_version(release)}), desktop entry, icons, dependencies and licenses.")
 
 
 if __name__ == "__main__":

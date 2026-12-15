@@ -64,7 +64,7 @@ fn version_and_help_use_the_packaged_name() {
         assert!(output.status.success(), "{arg}");
         let text = String::from_utf8(output.stdout).unwrap();
         if matches!(arg, "version" | "-V" | "--version") {
-            assert_eq!(text.trim(), concat!("windlane ", env!("CARGO_PKG_VERSION")));
+            assert_eq!(text.trim(), concat!("windlane ", env!("WINDLANE_VERSION")));
         } else {
             assert!(text.contains("Windlane 逐风"));
             assert!(text.contains("windlane web [addr]"));

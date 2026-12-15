@@ -22,12 +22,13 @@ const scripts = [
 const {version} = JSON.parse(readFileSync(new URL('package.json',import.meta.url),'utf8'));
 const rust = readFileSync(new URL('../Cargo.toml',import.meta.url),'utf8');
 if (version !== rust.split('[package]')[1].match(/^version = "(.+)"/m)?.[1]) throw new Error('Console and Rust versions must match');
+const release = version === '1.0.0' ? '1.0' : version;
 const repoFile = name => readFileSync(new URL('../'+name,import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const badge = repoFile('packaging/brand/windlane.svg');
 const mark = badge.match(/<g transform="[^"]+">([\s\S]*?)<\/g>/)[1];
-const notices = ['THIRD-PARTY.md','LICENSE','THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt','console/src/vendor/leaflet/LICENSE','THIRD-PARTY-LICENSES/Apache-2.0.txt']
+const notices = ['THIRD-PARTY.md','LICENSE','THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt','console/src/vendor/leaflet/LICENSE','THIRD-PARTY-LICENSES/Apache-2.0.txt','THIRD-PARTY-LICENSES/Bundled-dependencies.txt']
   .map(name => repoFile(name).split('\n').map(line => line.trimEnd()).join('\n')).join('\n\n').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
-const html = read('index.html').replace(/<!-- section:([a-z-]+) -->/g, (_, part) => read('sections/'+part+'.html')).replaceAll('{{version}}',version)
+const html = read('index.html').replace(/<!-- section:([a-z-]+) -->/g, (_, part) => read('sections/'+part+'.html')).replaceAll('{{version}}',release)
   .replace('{{mark}}',mark.replaceAll('#ffffff','currentColor').replaceAll('#ffe573','var(--mark-tail, currentColor)'))
   .replace('{{favicon}}','data:image/svg+xml,'+encodeURIComponent(badge))
   .replace('{{notices}}',()=>notices);

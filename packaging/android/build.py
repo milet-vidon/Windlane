@@ -3,7 +3,7 @@
 
 Needs a Linux host with Java, an Android SDK (platform 35+), an NDK (r28+),
 and Python 3.11+. Set ANDROID_JAR, BUILD_TOOLS, ANDROID_NDK_HOME,
-WINDLANE_KEYSTORE and WINDLANE_STORE_PASS before invoking this script.
+WINDLANE_KEYSTORE and either WINDLANE_STORE_PASS_FILE or WINDLANE_STORE_PASS.
 """
 from __future__ import annotations
 
@@ -22,22 +22,25 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MIN_API = '26'
 TARGET_API = '35'
+# Keep increasing this independently of the public version (1.0.2 used 10002).
 VERSION_CODE = '10003'
 ABIS = {
     'arm64-v8a': 'aarch64-linux-android',
     'x86_64': 'x86_64-linux-android',
 }
 SIGNING_PASSWORD = 'WINDLANE_STORE_PASS'
+SIGNING_PASSWORD_FILE = 'WINDLANE_STORE_PASS_FILE'
 SIGNING_STORE = 'WINDLANE_KEYSTORE'
 
 
 def run(*args, signing=False):
     # Only the signer needs the password. Keep it out of command lines and child logs.
     env = os.environ.copy()
-    if not signing:
+    if not signing or env.get(SIGNING_PASSWORD_FILE):
         env.pop(SIGNING_PASSWORD, None)
-        env.pop(SIGNING_STORE, None)
-    subprocess.run(args, env=env, check=True)
+    env.pop(SIGNING_PASSWORD_FILE, None)
+    env.pop(SIGNING_STORE, None)
+    subprocess.run(args, env=env, stdin=subprocess.DEVNULL, check=True)
 
 
 def required_path(key):
@@ -97,6 +100,8 @@ def build(work, target_dir, version):
             lib = link(work, ndk, target_dir, abi, triple)
             apk.write(lib, lib.relative_to(work).as_posix(), compress_type=ZIP_STORED)
         for name in ('LICENSE', 'THIRD-PARTY.md',
+                     'THIRD-PARTY-LICENSES/Apache-2.0.txt',
+                     'THIRD-PARTY-LICENSES/Bundled-dependencies.txt',
                      'THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt'):
             apk.write(ROOT / name, f'assets/{name}')
         apk.write(ROOT / 'console/src/vendor/leaflet/LICENSE',
@@ -105,9 +110,11 @@ def build(work, target_dir, version):
     aligned = work / 'aligned.apk'
     signed = work / 'signed.apk'
     run(sdk / 'zipalign', '-P', '16', '-f', '4', unsigned, aligned)
+    # apksigner reuses the store password for the key and reads the file only once.
+    password = ('file:' + str(required_path(SIGNING_PASSWORD_FILE))
+                if os.environ.get(SIGNING_PASSWORD_FILE) else 'env:' + SIGNING_PASSWORD)
     run(sdk / 'apksigner', 'sign', '--ks', required_path(SIGNING_STORE),
-        '--ks-key-alias', 'windlane', '--ks-pass', 'env:' + SIGNING_PASSWORD,
-        '--key-pass', 'env:' + SIGNING_PASSWORD, '--v4-signing-enabled', 'false',
+        '--ks-key-alias', 'windlane', '--ks-pass', password, '--v4-signing-enabled', 'false',
         '--out', signed, aligned, signing=True)
     run(sdk / 'zipalign', '-P', '16', '-c', '4', signed)
     run(sdk / 'apksigner', 'verify', '--verbose', '--print-certs', signed)
@@ -119,13 +126,16 @@ def main():
     parser.add_argument('--target-dir', required=True, type=Path)
     parser.add_argument('--output-dir', required=True, type=Path)
     args = parser.parse_args()
-    if not os.environ.get(SIGNING_PASSWORD):
-        parser.error(f'{SIGNING_PASSWORD} is required')
+    if os.environ.get(SIGNING_PASSWORD_FILE):
+        required_path(SIGNING_PASSWORD_FILE)
+    elif not os.environ.get(SIGNING_PASSWORD):
+        parser.error(f'{SIGNING_PASSWORD_FILE} or {SIGNING_PASSWORD} is required')
     required_path(SIGNING_STORE)
     with (ROOT / 'Cargo.toml').open('rb') as file:
-        version = tomllib.load(file)['package']['version']
-    if not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', version):
+        semver = tomllib.load(file)['package']['version']
+    if not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', semver):
         parser.error('Expected a numeric semantic version')
+    version = '1.0' if semver == '1.0.0' else semver
     args.output_dir.mkdir(parents=True, exist_ok=True)
     output = args.output_dir / f'windlane-v{version}-android.apk'
     with tempfile.TemporaryDirectory(prefix='.apk-', dir=args.output_dir) as temp:

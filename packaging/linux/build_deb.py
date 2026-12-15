@@ -12,9 +12,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
-import tomllib
 import xml.etree.ElementTree as ET
 
 
@@ -23,9 +23,13 @@ ROOT = HERE.parents[1]
 DOC = "usr/share/doc/windlane"
 ICON = "usr/share/icons/hicolor/scalable/apps/windlane.svg"
 MENU = "usr/share/applications/windlane.desktop"
-LEAFLET = "THIRD-PARTY-LICENSES/Leaflet-BSD-2-Clause.txt"
-NEKO = "THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt"
-APACHE = "THIRD-PARTY-LICENSES/Apache-2.0.txt"
+LICENSE_DIR = "THIRD-PARTY-LICENSES"
+LEAFLET = f"{LICENSE_DIR}/Leaflet-BSD-2-Clause.txt"
+REQUIRED_LICENSES = {
+    f"{LICENSE_DIR}/Apache-2.0.txt",
+    f"{LICENSE_DIR}/Bundled-dependencies.txt",
+    f"{LICENSE_DIR}/NekoSportsWorldTool-CC-BY-NC-4.0.txt",
+}
 # Ayatana is loaded at runtime by the tray integration, so readelf alone misses it.
 DEPENDS = (
     "libc6 (>= 2.35), libgcc-s1, libgtk-3-0t64 | libgtk-3-0, "
@@ -37,10 +41,34 @@ Files = dict[str, tuple[bytes, int]]
 
 
 def version() -> str:
-    value = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", value):
-        raise ValueError("expected a stable x.y.z version in Cargo.toml")
+    value = subprocess.check_output(
+        [sys.executable, ROOT / "tools/package_release.py", "version"], text=True
+    ).strip()
+    if not re.fullmatch(r"[0-9]+[.][0-9]+(?:[.][0-9]+)?", value):
+        raise ValueError("expected a stable x.y or x.y.z release version")
     return value
+
+
+def debian_version(release: str) -> str:
+    # Keep the epoch on future updates so 1.0 upgrades the original 1.0.3.
+    return f"1:{release}"
+
+
+def license_sources() -> dict[str, Path]:
+    sources = {}
+    for path in sorted((ROOT / LICENSE_DIR).rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"unexpected license symlink: {path}")
+        if path.is_file() and not any(p.startswith(".") for p in path.relative_to(ROOT).parts):
+            sources[path.relative_to(ROOT).as_posix()] = path
+    missing = REQUIRED_LICENSES - sources.keys()
+    if missing:
+        raise ValueError(f"missing license files: {', '.join(sorted(missing))}")
+    leaflet = ROOT / "console/src/vendor/leaflet/LICENSE"
+    if LEAFLET in sources and sources[LEAFLET].read_bytes() != leaflet.read_bytes():
+        raise ValueError("conflicting copies of the Leaflet license")
+    sources[LEAFLET] = leaflet
+    return sources
 
 
 def check_binary(binary: Path) -> None:
@@ -71,27 +99,25 @@ def payload(binary: Path) -> Files:
         MENU: ((HERE / "windlane.desktop").read_bytes(), 0o644),
         ICON: (icon, 0o644),
     }
-    docs = {
-        "README.md": ROOT / "README.md",
-        "LICENSE": ROOT / "LICENSE",
+    notices = {
         "THIRD-PARTY.md": ROOT / "THIRD-PARTY.md",
-        NEKO: ROOT / NEKO,
-        APACHE: ROOT / APACHE,
-        LEAFLET: ROOT / "console/src/vendor/leaflet/LICENSE",
+        "LICENSE": ROOT / "LICENSE",
+        **license_sources(),
     }
-    for name, source in docs.items():
-        files[f"{DOC}/{name}"] = source.read_bytes(), 0o644
-    copyright_text = b"\n\n".join(
-        files[f"{DOC}/{name}"][0] for name in ("THIRD-PARTY.md", "LICENSE", NEKO, LEAFLET, APACHE)
-    )
-    files[f"{DOC}/copyright"] = copyright_text, 0o644
+    files[f"{DOC}/README.md"] = (ROOT / "README.md").read_bytes(), 0o644
+    for name, source in notices.items():
+        data = source.read_bytes()
+        if not data.strip():
+            raise ValueError(f"empty license or notice: {name}")
+        files[f"{DOC}/{name}"] = data, 0o644
+    files[f"{DOC}/copyright"] = b"\n\n".join(files[f"{DOC}/{name}"][0] for name in notices), 0o644
     return files
 
 
 def metadata(release: str, files: Files) -> Files:
     installed_size = sum((len(data) + 1023) // 1024 for data, _ in files.values())
     control = f"""Package: windlane
-Version: {release}
+Version: {debian_version(release)}
 Section: non-free/utils
 Priority: optional
 Architecture: amd64
@@ -123,7 +149,9 @@ def write_portable(path: Path, files: Files) -> None:
     prefix = path.name.removesuffix(".tar.gz")
     with path.open("wb") as output, gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as archive:
-            for directory in (prefix, f"{prefix}/THIRD-PARTY-LICENSES"):
+            directories = {parent for name in files for parent in Path(name).parents}
+            for parent in sorted(directories):
+                directory = (Path(prefix) / parent).as_posix()
                 entry = tarfile.TarInfo(directory)
                 entry.type = tarfile.DIRTYPE
                 entry.mode = 0o755

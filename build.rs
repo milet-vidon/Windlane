@@ -4,6 +4,9 @@ use std::{env, error::Error, path::PathBuf, process::Command};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
+    let semver = env::var("CARGO_PKG_VERSION")?;
+    let release = if semver == "1.0.0" { "1.0" } else { &semver };
+    println!("cargo::rustc-env=WINDLANE_VERSION={release}");
     if env::var("TARGET")? != "x86_64-pc-windows-gnu" {
         return Ok(());
     }
@@ -26,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         command.arg(format!("-DWL_{part}={value}"));
     }
     let status = command
-        .arg(format!("-DWL_VERSION={}", env::var("CARGO_PKG_VERSION")?))
+        .arg(format!("-DWL_VERSION={release}"))
         .args([
             "--codepage=65001",
             "--output-format=coff",
