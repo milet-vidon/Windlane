@@ -1,9 +1,11 @@
 @echo off
 setlocal DisableDelayedExpansion
+pushd "%~dp0."
+if errorlevel 1 exit /b 1
 chcp 65001 >nul
-pushd "%~dp0" || exit /b 1
 if not exist ".\windlane.exe" (
     echo Please extract the entire ZIP before starting Windlane.
+    popd
     pause
     exit /b 1
 )
