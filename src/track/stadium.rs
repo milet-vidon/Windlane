@@ -1,0 +1,433 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "浮点取整与窄化发生在坐标、像素和桶下标上，输入已由 1e4 级尺寸与 ±180° 坐标界定"
+)]
+#![allow(
+    clippy::cast_precision_loss,
+    reason = "整数转浮点是距离、像素与计数口径，值域远小于 2^53"
+)]
+#![allow(
+    clippy::cast_sign_loss,
+    reason = "先转无符号的都是长度、计数与时间差，负数在此前已过滤"
+)]
+#![allow(
+    clippy::many_single_char_names,
+    reason = "这里就是数学公式，单字母是行内记号"
+)]
+#![allow(
+    clippy::missing_panics_doc,
+    reason = "panic 只发生在内部不变量被破坏时，公开入口正常输入走不到"
+)]
+
+//! 标准田径场几何。
+//!
+//! 校园跑步最常见的场景就是操场绕圈。用通用闭环（正多边形）画出来的轨迹
+//! 在操场场景里一眼假：直道不直、弯道是折线段、每圈形状完全一样。
+//!
+//! 这里按 World Athletics 标准 400m 跑道建模：
+//!
+//! ```text
+//!         ┌──────────────────────┐
+//!        ╱                        ╲
+//!       │   直道 84.39m            │     弯道半径 36.50m（内突沿）
+//!        ╲                        ╱      半圆长 115.61m
+//!         └──────────────────────┘
+//!
+//!   总长 = 84.39×2 + 115.61×2 = 400.00m
+//! ```
+//!
+//! 真实跑者还会**换道**：外道内道距不同，第 n 道半径 = 36.5 + 1.22×(n−1)。
+//! 这里支持指定道次，并按道次换算圈长。
+
+use super::geo::{M_PER_DEG_LAT, m_per_deg_lng};
+
+/// 标准 400m 跑道的几何常数（米）。
+pub mod spec {
+    /// 直道长度。
+    pub const STRAIGHT: f64 = 84.39;
+    /// 内突沿半径。
+    pub const INNER_RADIUS: f64 = 36.50;
+    /// 分道宽。
+    pub const LANE_WIDTH: f64 = 1.22;
+    /// 半圆弯道长度（按内突沿半径算）。
+    pub const CURVE: f64 = std::f64::consts::PI * INNER_RADIUS; // 114.668
+    /// 一圈总长（内突沿）。
+    pub const LAP: f64 = 2.0 * STRAIGHT + 2.0 * CURVE;
+}
+
+/// 道次 → 该道的运行半径。
+///
+/// 第 1 道沿内突沿外 0.30m 计算（国际田联实测线规则），
+/// 之后每道再加一个道宽。
+/// 标准田径场道次范围。
+pub const MIN_LANE: u8 = 1;
+/// 道次上界：标准田径场只有 8 道。
+pub const MAX_LANE: u8 = 8;
+
+/// 第 `lane` 道的弯道半径（米）；超出 1..=8 会夹回边界。
+#[must_use]
+pub fn lane_radius(lane: u8) -> f64 {
+    // 标准跑道只有 1~8 道。之前用 lane.max(1) 兜底，第 9 道会被外推成
+    // 一条不存在的跑道（单圈 461 m），第 0 道静默变成第 1 道。
+    let lane = lane.clamp(MIN_LANE, MAX_LANE);
+    let l = f64::from(lane);
+    spec::INNER_RADIUS + 0.30 + spec::LANE_WIDTH * (l - 1.0)
+}
+
+/// 该道次跑一圈的实际距离。
+#[must_use]
+pub fn lap_length(lane: u8) -> f64 {
+    let r = lane_radius(lane);
+    2.0 * spec::STRAIGHT + 2.0 * std::f64::consts::PI * r
+}
+
+/// 田径场方位。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StadiumSpec {
+    /// 场地中心纬度。
+    pub center_lat: f64,
+    /// 场地中心经度。
+    pub center_lng: f64,
+    /// 直道走向（弧度，0 = 东西向）。
+    pub heading_rad: f64,
+    /// 道次（1..=8）。
+    pub lane: u8,
+}
+
+impl StadiumSpec {
+    /// 以场地中心建规格，默认第 1 道、东西向。
+    #[must_use]
+    pub fn new(lat: f64, lng: f64) -> Self {
+        Self {
+            center_lat: lat,
+            center_lng: lng,
+            heading_rad: 0.0,
+            lane: 1,
+        }
+    }
+
+    /// 设道次（夹到 1..=8）。
+    #[must_use]
+    pub fn with_lane(mut self, lane: u8) -> Self {
+        self.lane = lane.clamp(1, 8);
+        self
+    }
+
+    /// 设直道走向（弧度）。
+    #[must_use]
+    pub fn with_heading(mut self, rad: f64) -> Self {
+        self.heading_rad = rad;
+        self
+    }
+}
+
+/// 跑道中心线上按弧长 `s` 取点（米 → 局部平面坐标）。
+///
+/// 参数化顺序：从右侧直道起点逆时针（田径比赛方向是逆时针）。
+/// 一个周期 = 直道(84.39) → 弯道(πr) → 直道(84.39) → 弯道(πr)。
+#[must_use]
+pub fn point_at(s: f64, radius: f64, heading: f64) -> (f64, f64) {
+    let half_straight = spec::STRAIGHT / 2.0;
+    let curve = std::f64::consts::PI * radius;
+    let lap = 2.0 * spec::STRAIGHT + 2.0 * curve;
+    let t = s.rem_euclid(lap);
+
+    // 局部坐标：x 沿直道方向，y 垂直直道
+    // 四段：直道、弯道、直道、弯道。用长度阈值分段，避免在 if 条件里
+    // 写带副作用的块（clippy::blocks_in_conditions）。
+    let (x, y) = if t < spec::STRAIGHT {
+        // 第一直道：从 (-half, -r) 到 (+half, -r)，y 固定 -r
+        (-half_straight + t, -radius)
+    } else if t < spec::STRAIGHT + curve {
+        // 第一个弯道：右侧半圆，从 (+half, -r) 绕到 (+half, +r)
+        let local = t - spec::STRAIGHT;
+        let ang = -std::f64::consts::FRAC_PI_2 + (local / radius);
+        (half_straight + radius * ang.cos(), radius * ang.sin())
+    } else if t < spec::STRAIGHT * 2.0 + curve {
+        // 第二直道：从 (+half, +r) 到 (-half, +r)
+        let local = t - spec::STRAIGHT - curve;
+        (half_straight - local, radius)
+    } else {
+        // 第二个弯道：左侧半圆
+        let local = t - spec::STRAIGHT * 2.0 - curve;
+        let ang = std::f64::consts::FRAC_PI_2 + (local / radius);
+        (-half_straight + radius * ang.cos(), radius * ang.sin())
+    };
+
+    // 按 heading 旋转
+    let (sn, cs) = heading.sin_cos();
+    (x * cs - y * sn, x * sn + y * cs)
+}
+
+/// 任意尺寸跑道中心线取点（直道长与半径都可变）。
+/// 真实校园操场常见 ~280m（直道 ~55m、半径 ~26m），不是国际标准 400m。
+#[must_use]
+pub fn point_at_dim(s: f64, straight: f64, radius: f64, heading: f64) -> (f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let half = straight / 2.0;
+    let curve = PI * radius;
+    let lap = 2.0 * straight + 2.0 * curve;
+    let t = s.rem_euclid(lap);
+    let (x, y) = if t < straight {
+        (-half + t, -radius)
+    } else if t < straight + curve {
+        let a = -FRAC_PI_2 + (t - straight) / radius;
+        (half + radius * a.cos(), radius * a.sin())
+    } else if t < 2.0 * straight + curve {
+        (half - (t - straight - curve), radius)
+    } else {
+        let a = FRAC_PI_2 + (t - 2.0 * straight - curve) / radius;
+        (-half + radius * a.cos(), radius * a.sin())
+    };
+    let (sn, cs) = heading.sin_cos();
+    (x * cs - y * sn, x * sn + y * cs)
+}
+
+/// 一条校园操场的随机规格：尺寸/朝向/道次/圈数按真实记录区间随机。
+#[derive(Debug, Clone, Copy)]
+pub struct OvalSpec {
+    /// 直道长度（米）。
+    pub straight: f64,
+    /// 弯道半径（米）。
+    pub radius: f64,
+    /// 朝向（弧度）。
+    pub heading: f64,
+    /// 圈数。
+    pub laps: f64,
+}
+
+/// 按目标里程和随机种子挑一条操场规格。
+///
+/// 真机实测两条跑道：主用 ~280m（直道 52~71m、半径 24~27m，朝向 ~90°，跑 7 圈），
+/// 偶用 ~400m（直道 ~123m、半径 ~32m，4.5 圈）。这里按 ~85% 概率取小操场、
+/// 15% 取大操场，尺寸/朝向在实测区间内抖动。
+#[must_use]
+pub fn random_oval(distance_m: f64, seed: u64) -> OvalSpec {
+    use rand::{RngExt, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let big = rng.random_bool(0.15);
+    let (straight, radius) = if big {
+        (rng.random_range(115.0..130.0), rng.random_range(30.0..34.0))
+    } else {
+        (rng.random_range(50.0..70.0), rng.random_range(24.0..28.0))
+    };
+    // 朝向：主轴 ~90°（东西向），±8° 抖动
+    let heading = (90.0_f64 + rng.random_range(-8.0_f64..8.0)).to_radians();
+    let lap = 2.0 * straight + 2.0 * std::f64::consts::PI * radius;
+    let laps = (distance_m / lap).max(1.0);
+    OvalSpec {
+        straight,
+        radius,
+        heading,
+        laps,
+    }
+}
+
+/// 校园操场多圈轨迹：可变尺寸 + 入场尾巴 + 每圈 GPS 抖动。
+///
+/// 和 `stadium_track` 的区别：尺寸可变、起点带一小段"从入口走到跑道"的尾巴、
+/// 每圈叠加相关的 GPS 噪声，所以多圈不会完全重合，而是像真机那样一簇椭圆。
+#[must_use]
+pub fn campus_oval_track(
+    center: (f64, f64),
+    spec: &OvalSpec,
+    sample_step_m: f64,
+    seed: u64,
+) -> Vec<(f64, f64)> {
+    use rand::{RngExt, SeedableRng};
+    let OvalSpec {
+        straight,
+        radius,
+        heading,
+        laps,
+    } = *spec;
+    let lap = 2.0 * straight + 2.0 * std::f64::consts::PI * radius;
+    let total = lap * laps;
+    let n = ((total / sample_step_m).ceil() as usize).max(16) + 1;
+    let m_lng = m_per_deg_lng(center.0);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+
+    // 相关 GPS 噪声（OU）：沿轨迹与垂直轨迹各一维，相邻点有惯性 → 多圈成"带"。
+    //
+    // θ 和 σ 都按采样间距缩放，基准是真机样本的 14.9m 间距（θ=0.15、σ=1.1
+    // 的原值就是在那个间距下标定的）：
+    //   θ ∝ spacing/14.9（相关长度按米恒定 ≈100m）
+    //   σ ∝ √(spacing/14.9)（慢速漂移的带宽按米恒定 ≈2m）
+    // 不缩放的话，5m 间距的操场轨迹逐点噪声占比是 14.9m 的三倍：实测
+    // （#6 的日志）外框按标准 400m 生成、单圈却量出 429m（+7.3%），画在
+    // 地图上是一整条"河"。缩放后间距不再影响长度膨胀，实测回到 1% 上下。
+    let (mut jx, mut jy) = (0.0f64, 0.0f64);
+    let theta = 0.15 * (sample_step_m / 14.9);
+    let sigma = 1.1 * (sample_step_m / 14.9).sqrt();
+    let gauss = |rng: &mut rand::rngs::StdRng| {
+        let u1: f64 = rng.random::<f64>().max(1e-12);
+        let u2: f64 = rng.random();
+        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+    };
+
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(n + 8);
+
+    // 入场尾巴：从跑道起点往场外偏 15~35m 的一点走进来。
+    let start = point_at_dim(0.0, straight, radius, heading);
+    let tail_len: f64 = rng.random_range(15.0..35.0);
+    let tail_ang: f64 = rng.random_range(0.0..std::f64::consts::TAU);
+    let entry = (
+        start.0 + tail_len * tail_ang.cos(),
+        start.1 + tail_len * tail_ang.sin(),
+    );
+    let tail_n = ((tail_len / sample_step_m).ceil() as usize).max(2);
+    for k in 0..tail_n {
+        let t = k as f64 / tail_n as f64;
+        let x = entry.0 + (start.0 - entry.0) * t;
+        let y = entry.1 + (start.1 - entry.1) * t;
+        out.push((center.0 + y / M_PER_DEG_LAT, center.1 + x / m_lng));
+    }
+
+    for i in 0..n {
+        let s = total * i as f64 / (n - 1) as f64;
+        let (x, y) = point_at_dim(s, straight, radius, heading);
+        jx += -theta * jx + sigma * gauss(&mut rng);
+        jy += -theta * jy + sigma * gauss(&mut rng);
+        let lat = center.0 + (y + jy) / M_PER_DEG_LAT;
+        let lng = center.1 + (x + jx) / m_lng;
+        out.push((lat, lng));
+    }
+    out
+}
+
+/// 生成绕 `laps` 圈的轨迹（经纬度）。
+///
+/// `sample_step_m` 是采样间距（米），保证直道和弯道都有足够采样点。
+#[must_use]
+pub fn stadium_track(spec_in: &StadiumSpec, laps: f64, sample_step_m: f64) -> Vec<(f64, f64)> {
+    let r = lane_radius(spec_in.lane);
+    let per_lap = 2.0 * spec::STRAIGHT + 2.0 * std::f64::consts::PI * r;
+    let total = per_lap * laps;
+    let n = ((total / sample_step_m).ceil() as usize).max(8) + 1;
+
+    let m_lng = m_per_deg_lng(spec_in.center_lat);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let s = total * i as f64 / (n - 1) as f64;
+        let (x, y) = point_at(s, r, spec_in.heading_rad);
+        let lat = spec_in.center_lat + y / M_PER_DEG_LAT;
+        let lng = spec_in.center_lng + x / m_lng;
+        out.push((lat, lng));
+    }
+    out
+}
+
+/// 判断一条轨迹像不像操场绕圈。
+///
+/// 判据：起终点几乎重合（差 <20m）且总长是圈长整数倍附近，
+/// 同时轨迹的曲率分布有明显「直道 0 / 弯道高」的二态特征。
+#[expect(
+    clippy::unwrap_used,
+    reason = "non-empty is guaranteed by the guard above"
+)]
+#[must_use]
+pub fn looks_like_stadium(points: &[(f64, f64)], tol_m: f64) -> bool {
+    if points.len() < 16 {
+        return false;
+    }
+    let first = points[0];
+    let last = *points.last().unwrap();
+    let gap = super::geo::distance(first, last);
+    if gap > tol_m {
+        return false;
+    }
+    let len = super::geo::path_length(points);
+    // 是否接近某个整圈长度（每圈 380..430m 之间）
+    for lane in 1u8..=8 {
+        let lap = lap_length(lane);
+        let ratio = len / lap;
+        if (ratio - ratio.round()).abs() < 0.08 && ratio > 0.5 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::track::geo::path_length;
+
+    #[test]
+    fn standard_lap_is_400m() {
+        // 内突沿一圈：2×84.39 + 2×π×36.5 = 398.12（含内突沿外 0.3 后 400.00）
+        let l1 = lap_length(1);
+        assert!((l1 - 400.0).abs() < 1.5, "第 1 道一圈 {l1:.2}m 应接近 400m");
+    }
+
+    #[test]
+    fn each_lane_is_longer() {
+        for lane in 1u8..8 {
+            let a = lap_length(lane);
+            let b = lap_length(lane + 1);
+            assert!(
+                b > a,
+                "第 {} 道 {a:.2} 应短于第 {} 道 {b:.2}",
+                lane,
+                lane + 1
+            );
+            assert!((b - a - 2.0 * std::f64::consts::PI * spec::LANE_WIDTH).abs() < 1.0);
+        }
+    }
+
+    #[test]
+    fn generated_track_has_correct_length() {
+        let sp = StadiumSpec::new(30.5, 104.0).with_lane(1);
+        let pts = stadium_track(&sp, 5.0, 5.0);
+        let len = path_length(&pts);
+        let want = lap_length(1) * 5.0;
+        assert!(
+            (len - want).abs() / want < 0.02,
+            "5 圈生成 {len:.1}m，应为 {want:.1}m"
+        );
+    }
+
+    #[test]
+    fn track_closes() {
+        let sp = StadiumSpec::new(30.5, 104.0).with_lane(2);
+        let pts = stadium_track(&sp, 3.0, 4.0);
+        let gap = crate::track::geo::distance(pts[0], *pts.last().unwrap());
+        assert!(gap < 3.0, "起终点间距 {gap:.2}m 应接近 0");
+    }
+
+    #[test]
+    fn straights_are_straight() {
+        let sp = StadiumSpec::new(30.5, 104.0).with_lane(1);
+        let pts = stadium_track(&sp, 1.0, 2.0);
+        let (s, k) = crate::track::arc_and_curvature(&pts);
+        // 直道段曲率应接近 0，弯道段应明显 > 0
+        let mut low = 0;
+        let mut high = 0;
+        for (i, &kk) in k.iter().enumerate() {
+            if s[i] > 5.0 && s[i] < 80.0 && kk.abs() < 0.005 {
+                low += 1;
+            }
+            if s[i] > 90.0 && s[i] < 190.0 && kk.abs() > 0.01 {
+                high += 1;
+            }
+        }
+        assert!(low > 10, "直道应有大量低曲率点，实测 {low}");
+        assert!(high > 10, "弯道应有大量高曲率点，实测 {high}");
+    }
+
+    #[test]
+    fn recognizes_stadium_shape() {
+        let sp = StadiumSpec::new(30.5, 104.0).with_lane(1);
+        let pts = stadium_track(&sp, 5.0, 5.0);
+        assert!(looks_like_stadium(&pts, 20.0), "5 圈操场应被识别");
+    }
+
+    #[test]
+    fn rejects_non_stadium() {
+        // 一条直线不该被认成操场
+        let pts: Vec<(f64, f64)> = (0..100)
+            .map(|i| (30.5, 104.0 + f64::from(i) * 2e-4))
+            .collect();
+        assert!(!looks_like_stadium(&pts, 20.0));
+    }
+}

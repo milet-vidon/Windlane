@@ -1,0 +1,724 @@
+{
+  "ids": {
+    "login": {
+      "tag": "div"
+    },
+    "consoleUnlock": {
+      "tag": "form",
+      "method": "post",
+      "required": false,
+      "disabled": false
+    },
+    "consoleToken": {
+      "tag": "input",
+      "type": "password",
+      "value": "",
+      "readonly": false,
+      "required": true,
+      "disabled": false
+    },
+    "consoleUnlockBtn": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "consoleMsg": {
+      "tag": "div"
+    },
+    "accountLogin": {
+      "tag": "div"
+    },
+    "u": {
+      "tag": "input",
+      "type": "tel",
+      "value": "",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "p": {
+      "tag": "input",
+      "type": "password",
+      "value": "",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "btn": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "msg": {
+      "tag": "div"
+    },
+    "loginTag": {
+      "tag": "p"
+    },
+    "picker": {
+      "tag": "div"
+    },
+    "app": {
+      "tag": "div"
+    },
+    "buildTag": {
+      "tag": "span"
+    },
+    "egressTag": {
+      "tag": "span"
+    },
+    "ava": {
+      "tag": "div"
+    },
+    "uname": {
+      "tag": "b"
+    },
+    "uinfo": {
+      "tag": "div"
+    },
+    "semBtn": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "reload": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "logout": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "accPanel": {
+      "tag": "div"
+    },
+    "accCount": {
+      "tag": "span"
+    },
+    "accList": {
+      "tag": "div"
+    },
+    "accUser": {
+      "tag": "input",
+      "type": "tel",
+      "value": "",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "accPass": {
+      "tag": "input",
+      "type": "password",
+      "value": "",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "accAdd": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "accLoginAll": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "accBatch": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "accMsg": {
+      "tag": "div"
+    },
+    "devPanel": {
+      "tag": "div"
+    },
+    "devCpu": {
+      "tag": "b"
+    },
+    "devSrc": {
+      "tag": "b"
+    },
+    "devSearch": {
+      "tag": "input",
+      "type": "text",
+      "value": "",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "devBrand": {
+      "tag": "select",
+      "choices": [
+        ""
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": ""
+    },
+    "devModel": {
+      "tag": "select",
+      "choices": [
+        ""
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": ""
+    },
+    "devPlatformSel": {
+      "tag": "select",
+      "choices": [
+        ""
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": ""
+    },
+    "devApply": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "devClear": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "devMsg": {
+      "tag": "div"
+    },
+    "egressPanel": {
+      "tag": "div"
+    },
+    "egIp": {
+      "tag": "b"
+    },
+    "egProxy": {
+      "tag": "b"
+    },
+    "egInput": {
+      "tag": "input",
+      "type": "text",
+      "value": "",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "egSave": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "egProbe": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "egMsg": {
+      "tag": "div"
+    },
+    "semPanel": {
+      "tag": "div"
+    },
+    "semOut": {
+      "tag": "div"
+    },
+    "runPanel": {
+      "tag": "div"
+    },
+    "rRunMode": {
+      "tag": "select",
+      "choices": [
+        "1",
+        "4"
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": "1"
+    },
+    "rMode": {
+      "tag": "select",
+      "choices": [
+        "free",
+        "draw",
+        "stadium",
+        "history"
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": "free"
+    },
+    "laneWrap": {
+      "tag": "label"
+    },
+    "rLane": {
+      "tag": "select",
+      "choices": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8"
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": "1"
+    },
+    "rDist": {
+      "tag": "input",
+      "type": "number",
+      "value": "2.0",
+      "min": 0.5,
+      "max": 21.0,
+      "step": 0.1,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rAltMin": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": -500.0,
+      "max": 9000.0,
+      "step": 1.0,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rAltMax": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": -500.0,
+      "max": 9000.0,
+      "step": 1.0,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rPaceMin": {
+      "tag": "input",
+      "type": "number",
+      "value": "5.5",
+      "min": 2.0,
+      "max": 12.0,
+      "step": 0.1,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rPaceMax": {
+      "tag": "input",
+      "type": "number",
+      "value": "6.6",
+      "min": 2.0,
+      "max": 12.0,
+      "step": 0.1,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rAutoDur": {
+      "tag": "input",
+      "type": "checkbox",
+      "value": "on",
+      "checked": true,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "durHint": {
+      "tag": "span"
+    },
+    "rNoRoads": {
+      "tag": "input",
+      "type": "checkbox",
+      "value": "on",
+      "checked": false,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rDur": {
+      "tag": "input",
+      "type": "number",
+      "value": "12",
+      "min": 3.0,
+      "max": 180.0,
+      "step": 0.1,
+      "readonly": true,
+      "required": false,
+      "disabled": false
+    },
+    "rWeight": {
+      "tag": "input",
+      "type": "number",
+      "value": "68",
+      "min": 30.0,
+      "max": 200.0,
+      "step": 1.0,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rSteps": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": 100.0,
+      "max": null,
+      "step": 10.0,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "rWhen": {
+      "tag": "select",
+      "choices": [
+        "now",
+        "at",
+        "ago",
+        "rand"
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": "now"
+    },
+    "wrapAt": {
+      "tag": "label"
+    },
+    "rAt": {
+      "tag": "input",
+      "type": "time",
+      "value": "07:30",
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "wrapDays": {
+      "tag": "label"
+    },
+    "rDays": {
+      "tag": "input",
+      "type": "number",
+      "value": "0",
+      "min": 0.0,
+      "max": 3.0,
+      "step": 1.0,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "wrapAgo": {
+      "tag": "label"
+    },
+    "rAgo": {
+      "tag": "input",
+      "type": "number",
+      "value": "60",
+      "min": 1.0,
+      "max": 4320.0,
+      "step": 1.0,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "drawWrap": {
+      "tag": "div"
+    },
+    "drawStart": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "drawUndo": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "drawErase": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "drawClear": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "drawUse": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "drawInfo": {
+      "tag": "span"
+    },
+    "histWrap": {
+      "tag": "div"
+    },
+    "histInfo": {
+      "tag": "span"
+    },
+    "histLap": {
+      "tag": "input",
+      "type": "checkbox",
+      "value": "on",
+      "checked": false,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "histPreview": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "histReplay": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "histSave": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "histSaved": {
+      "tag": "select",
+      "choices": [
+        ""
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": ""
+    },
+    "histLoad": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "histClear": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "locWrap": {
+      "tag": "div"
+    },
+    "llLat": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": null,
+      "max": null,
+      "step": 1e-06,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "llLng": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": null,
+      "max": null,
+      "step": 1e-06,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "llCoord": {
+      "tag": "select",
+      "choices": [
+        "gcj02",
+        "bd09",
+        "wgs84"
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": "gcj02"
+    },
+    "llGo": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "llPick": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "llFetch": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "netcheckBtn": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "fenceSel": {
+      "tag": "select",
+      "choices": [
+        ""
+      ],
+      "multiple": false,
+      "required": false,
+      "disabled": false,
+      "initial": ""
+    },
+    "llClear": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "llInfo": {
+      "tag": "span"
+    },
+    "ncOut": {
+      "tag": "pre"
+    },
+    "endWrap": {
+      "tag": "div"
+    },
+    "endLat": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": null,
+      "max": null,
+      "step": 1e-06,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "endLng": {
+      "tag": "input",
+      "type": "number",
+      "value": "",
+      "min": null,
+      "max": null,
+      "step": 1e-06,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "endPick": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "endClear": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "endInfo": {
+      "tag": "span"
+    },
+    "blockWrap": {
+      "tag": "div"
+    },
+    "blockStart": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "blockUndo": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "blockSave": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "blockInfo": {
+      "tag": "span"
+    },
+    "planBtn": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "runBtn": {
+      "tag": "button",
+      "required": false,
+      "disabled": false
+    },
+    "planOut": {
+      "tag": "div"
+    },
+    "list": {
+      "tag": "div"
+    },
+    "showTrack": {
+      "tag": "input",
+      "type": "checkbox",
+      "value": "on",
+      "checked": false,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "showRec": {
+      "tag": "input",
+      "type": "checkbox",
+      "value": "on",
+      "checked": true,
+      "readonly": false,
+      "required": false,
+      "disabled": false
+    },
+    "map": {
+      "tag": "div"
+    },
+    "detail": {
+      "tag": "div"
+    }
+  },
+  "apis": [
+    "/api/accounts",
+    "/api/accounts/",
+    "/api/accounts/login-all",
+    "/api/batch",
+    "/api/blockers",
+    "/api/device",
+    "/api/egress",
+    "/api/egress-ip",
+    "/api/fences",
+    "/api/health",
+    "/api/login",
+    "/api/logout",
+    "/api/me",
+    "/api/netcheck",
+    "/api/obs/fetch",
+    "/api/plan",
+    "/api/points",
+    "/api/record/",
+    "/api/records",
+    "/api/run",
+    "/api/semester",
+    "/api/starttimes"
+  ]
+}

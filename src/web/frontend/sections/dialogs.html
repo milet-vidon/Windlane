@@ -1,0 +1,57 @@
+<dialog id="semesterDialog" aria-labelledby="semTitle">
+  <div class="dialog-head"><h2 id="semTitle"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>学期进度</h2><button class="dialog-close" aria-label="关闭" data-close><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div id="semPanel" class="dialog-content">
+    <div id="semOut" class="planout" role="status"></div>
+  </div>
+</dialog>
+
+<dialog id="settingsDialog" class="side-dialog" aria-labelledby="settingsTitle">
+  <div class="dialog-head"><h2 id="settingsTitle"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</h2><button class="dialog-close" aria-label="关闭" data-close><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="dialog-content">
+    <section id="devPanel">
+      <h3><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>设备机型</h3>
+      <div class="keyblock">
+        <div class="kv"><span>当前机型</span><b id="devCpu">…</b></div>
+        <div class="kv"><span>机型来源</span><b id="devSrc">未设置</b></div>
+      </div>
+      <div class="input-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="devSearch" type="text" placeholder="搜索机型名称或型号" aria-label="搜索机型"></div>
+      <div class="stack">
+        <select id="devBrand" aria-label="品牌"><option value="">品牌…</option></select>
+        <select id="devModel" aria-label="机型"><option value="">先选品牌</option></select>
+        <select id="devPlatformSel" aria-label="平台"><option value="">平台（可选）</option></select>
+      </div>
+      <div class="action-row"><button id="devApply">应用</button><button class="ghost" id="devClear">恢复 ABI</button></div>
+      <div id="devMsg" class="msg" role="status"></div>
+    </section>
+    <section id="egressPanel">
+      <h3><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>网络出口</h3>
+      <div class="keyblock">
+        <div class="kv"><span>当前出口</span><b id="egIp">…</b></div>
+        <div class="kv"><span>代理</span><b id="egProxy">未设置（直连）</b></div>
+      </div>
+      <input id="egInput" placeholder="http://host:port（留空直连）" aria-label="代理地址">
+      <div class="action-row"><button id="egSave">保存</button><button class="ghost" id="egProbe"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>重新探测</button></div>
+      <div id="egMsg" class="msg" role="status"></div>
+    </section>
+    <footer class="build-info"><span id="buildTag">本地控制台</span><span id="egressTag">正在探测出口</span></footer>
+  </div>
+</dialog>
+
+<dialog id="accountsDialog" aria-labelledby="accTitle">
+  <div class="dialog-head"><h2 id="accTitle"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>账号管理 <span id="accCount" class="hint"></span></h2><button class="dialog-close" aria-label="关闭" data-close><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div id="accPanel" class="dialog-content">
+    <div id="accList"><div class="empty"><span class="spin"></span> 读取账号…</div></div>
+    <h3>添加账号</h3>
+    <div class="account-inputs">
+      <input id="accUser" type="tel" placeholder="手机号" aria-label="手机号">
+      <input id="accPass" type="password" placeholder="密码" aria-label="密码">
+      <button id="accAdd"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加</button>
+    </div>
+    <div id="accMsg" class="msg" role="status"></div>
+    <div class="action-row">
+      <button class="ghost" id="accLoginAll">全部登录</button>
+      <button class="ghost" id="accBatch">批量提交</button>
+      <button class="ghost" id="logout" title="退出当前账号，保留本机登录信息"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>退出登录</button>
+    </div>
+  </div>
+</dialog>

@@ -1,0 +1,9 @@
+web/dist/** -text
+src/web/frontend/art/** -text
+src/web/frontend/**/*.js text eol=lf
+src/web/frontend/**/*.html text eol=lf
+src/web/frontend/**/*.css text eol=lf
+src/web/frontend/vendor/** -text !eol
+web/*.mjs text eol=lf
+tools/release/*.sh text eol=lf
+tools/release/*.cmd text eol=crlf

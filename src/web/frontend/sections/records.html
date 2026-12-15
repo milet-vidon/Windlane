@@ -1,0 +1,16 @@
+<section id="recordsPane" class="panel" hidden>
+  <header class="panel-heading">
+    <h2>跑步记录 <span id="recordCount"></span></h2>
+    <button class="ghost mini" id="reload"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg> 刷新记录</button>
+  </header>
+  <div class="record-tools">
+    <div class="input-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="recordSearch" aria-label="筛选记录" placeholder="搜索日期、里程或记录编号"></div>
+    <div class="filters" aria-label="记录状态">
+      <button data-state="all" aria-pressed="true">全部</button>
+      <button data-state="valid" aria-pressed="false">有效</button>
+      <button data-state="other" aria-pressed="false">未达标</button>
+    </div>
+  </div>
+  <div id="list"><div class="empty"><span class="spin"></span> 读取记录…</div></div>
+  <p id="recordEmpty" class="empty" hidden>没有符合条件的记录</p>
+</section>

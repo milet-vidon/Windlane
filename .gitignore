@@ -1,0 +1,24 @@
+/target
+/dist
+/release/
+__pycache__/
+.DS_Store
+/session.json
+*.log
+# 账号与设备标识（含加密密码、token、device_id）
+accounts.json
+*.session
+pace-forge-device-id*
+.pace-forge-device-id*
+.pace-forge-device-model*
+.pace-forge/
+/config.toml
+*.tmp
+
+# 构建产物（musl 静态二进制）
+/windlane-musl
+/windlane
+/windlane.exe
+
+# 前端构建依赖与产物以外的中间物
+web/node_modules/

@@ -1,0 +1,99 @@
+<defs>
+ <pattern id="buildings" width="126" height="110" patternUnits="userSpaceOnUse" patternTransform="rotate(-7)">
+  <rect width="126" height="110" fill="#ecedef"/>
+  <g fill="#dfe1e6" stroke="#d9dde3" stroke-width=".65">
+   <rect x="9" y="10" width="38" height="10" rx="2"/>
+   <rect x="9" y="25" width="38" height="10" rx="2"/>
+   <path d="M9 42h38v17H38V49H9Z"/>
+   <rect x="11" y="73" width="9" height="26" rx="2"/>
+   <rect x="25" y="73" width="9" height="26" rx="2"/>
+   <rect x="40" y="73" width="17" height="26" rx="2"/>
+   <path d="M69 12h18v24h20v16H69Z"/>
+   <rect x="95" y="12" width="20" height="17" rx="2"/>
+   <path d="M71 69h39v11H82v14h-11Z"/>
+   <rect x="92" y="89" width="20" height="11" rx="1"/>
+  </g>
+  <path d="M0 63H126M61 0V64L64 110M0 0V110H126" fill="none" stroke="white" stroke-width="4"/>
+ </pattern>
+ <pattern id="grove" width="17" height="19" patternUnits="userSpaceOnUse">
+   <circle fill="#9bd4a5" r="3" cx="4" cy="4"/><circle fill="#a7dbaa" r="3.5" cx="11" cy="14"/>
+ </pattern>
+ <pattern id="classrooms" width="36" height="33" patternUnits="userSpaceOnUse">
+   <path d="M1 3h32v7H1zM1 18h32v8H1z" fill="#e0e4ea" stroke="#d6dce4" stroke-width=".75"/>
+   <path d="M5 0v33" stroke="white" stroke-width="1.5"/>
+ </pattern>
+ <path id="south" d="M-850 43C-690 45-535 20-420 72S-310 123-186 129H136C340 132 303 40 505 30L900-2"/>
+ <path id="north" d="M-900-187H-495C-380-180-360-141-225-141H675"/>
+ <path id="far" d="M-387-900L-339-250C-334-172-294-35-283 72S-299 300-254 690M258-900V-270C257-105 227-43 276 39S415 186 459 720"/>
+ <path id="path" d="M-140 99H-188Q-225 99-225 68V-7H-175L-171-61Q-168-112-125-111H41V-51H101L123-45L158-80H190Q206-80 206-64V37Q197 100 89 99H-48V23H-123V76Q-123 99-140 99"/>
+</defs>
+<rect x="-5000" y="-5000" width="10000" height="10000" fill="url(#buildings)"/>
+<path d="M-570-336C-465-309-415-195-431-126S-553-16-485 31C-411 84-403 18-358 86S-457 203-404 317L-306 554H-646Z" fill="#c3e4c9"/>
+<path d="M204-151C215-275 342-201 351-309L391-491H-106L-63-225C-58-141 109-159 204-151" fill="#c5e6cd"/>
+<path d="M-258 152L-68 158Q-87 240 5 217L190 171Q344 115 355 270L456 390L-182 351Z" fill="#c8e8cf"/>
+<path d="M280 2C335-38 391-32 499-73L500-216L329-216Z" fill="#d0ead0"/>
+<g fill="none" stroke-linecap="round">
+ <path d="M-870 52Q-568 5-386 188T-33 273C150 274 206 100 405 161S640 226 875 169" stroke="#afdaed" stroke-width="58"/>
+ <path d="M-870 60Q-568 15-386 200T-33 281C150 282 206 110 405 171S640 243 875 193" stroke="#c2e4f3" stroke-width="2"/>
+ <use href="#south" stroke="#e0ded8" stroke-width="16"/><use href="#south" stroke="white" stroke-width="13"/>
+ <use href="#north" stroke="#e0ded8" stroke-width="14"/><use href="#north" stroke="white" stroke-width="11"/>
+ <use href="#far" stroke="#f1ce8b" stroke-width="14"/><use href="#far" stroke="#ffebbb" stroke-width="11"/>
+ <path d="M-185-751V-340Q-184-275-118-275L614-275M-582-430L482-430M75-483V-311C75-216 107-229 94-142M-739 350L-248 204L-227 133M-170 716L-145 394Q-139 251-92 129M-5 129L-19 581M212 113L248 749" stroke="white" stroke-width="8"/>
+ <path d="M-870 39Q-590-30-370 134T-50 230C116 250 206 37 420 122S681 182 803 115" stroke="#fff" stroke-width="3.5"/>
+</g>
+
+<!-- An imaginary campus. Coordinates are local illustration units. -->
+<rect x="-265" y="-130" width="492" height="248" rx="17" fill="#f3f4f3" stroke="#e3e6e0"/>
+<path d="M-263-21L-250-123H-168V-10L-225-9V101H-261Z" fill="#cfebcd"/>
+<path d="M-263-21L-250-123H-168V-10L-225-9V101H-261Z" fill="url(#grove)" opacity=".72"/>
+<path d="M-120 28H-54V99H-123Z" fill="#c1e4bf"/>
+<path d="M49-126H222V63L164 103H96L112 19L78-14L41-28Z" fill="#c6e8c8"/>
+<path d="M52-124H217L219-99Q122-114 112-54H52Z" fill="url(#grove)" opacity=".64"/>
+<path d="M97 86C113 23 151 34 154 2S120-19 125-47Q152-67 176-54C218-32 192 34 163 59S126 84 97 86" fill="#aadaef"/>
+<path d="M121-31L143-28Q159-32 164-6T136 18L112 42" fill="none" stroke="white" stroke-width="3.5"/>
+<circle cx="176" cy="-8" r="7" fill="#bee4bd"/>
+<path d="M-225-111H-151V-26H-225Z" fill="url(#classrooms)"/>
+<g fill="url(#classrooms)">
+ <rect x="-112" y="-99" width="56" height="40"/>
+ <rect x="-39" y="-102" width="67" height="43"/>
+ <rect x="-38" y="32" width="58" height="57"/>
+ <rect x="41" y="32" width="49" height="57"/>
+</g>
+<rect x="-160" y="-49" width="37" height="63" rx="7" fill="#d2ebcc"/>
+<g stroke="#d4dce2" stroke-width=".9" fill="#e1e4e9">
+ <path d="M-110-40H-62V-30H-72V5H-103V-30H-110Z"/>
+ <rect x="-35" y="-36" width="55" height="40" rx="4"/>
+ <rect x="55" y="-36" width="29" height="37" rx="2"/>
+ <path d="M-161-8v-28h10v18h14v-18h8v28Z"/>
+ <path d="M-157 32h23v7h-15v28h15v9h-23Z"/>
+</g>
+<g fill="none" stroke="white" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M-268-7H-123V-126M-182 127V97M-139 117V103M-120-51H41M-48-132V23M-123 23H101V-49M40-52V98M96 99H-176M-260 77H-231M-231 21H-45M220 40H206M41-111H227M-122-54V28M-125 0H-225M-48 96V126" stroke-width="6"/>
+ <use href="#path" stroke-width="8"/>
+ <path d="M-114 47Q-115 70-78 72T-51 94M-105 98L-104 32M-120 86L-48 55M-234-20L-219-124M123-45Q100 4 125 14T162 14M169-77L190-93L196-125" stroke-width="2.2"/>
+</g>
+<rect x="-214" y="7" width="48" height="78" rx="24" fill="#efb89d"/>
+<rect x="-206" y="15" width="32" height="62" rx="16" fill="#a8d5ad" stroke="white" stroke-width="1"/>
+<g stroke="#fff" fill="none" stroke-width=".85">
+ <rect x="-211" y="10" width="42" height="72" rx="21"/>
+ <rect x="-209" y="12" width="38" height="68" rx="19"/>
+ <rect x="-204" y="25" width="28" height="42"/>
+ <circle cx="-190" cy="46" r="5"/>
+ <path d="M-204 46h28M-196 25v6h12v-6M-196 67v-6h12v6"/>
+</g>
+<g font-family="sans-serif" text-anchor="middle" font-size="9.5" fill="#78828f" stroke="#fafbf9" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round" paint-order="stroke">
+ <text x="-85" y="-14">图书馆</text>
+ <text x="-10" y="-77">教学楼</text>
+ <text x="68" y="64">实验楼</text>
+ <text x="164" y="9" fill="#588aa6">揽月湖</text>
+ <text x="-185" y="49">体育场</text>
+ <text x="-206" y="-63">综合楼</text>
+ <text x="-83" y="67" fill="#699274">书林园</text>
+ <text x="-315" y="-88">西苑</text>
+ <text x="302" y="-76">东苑</text>
+ <text x="148" y="-182" fill="#6f9871">北山公园</text>
+ <text x="1" y="14" font-size="13" fill="#576b7a" font-weight="600">云岬大学</text>
+ <text x="-11" y="132" fill="#a4a9ae" letter-spacing="6">滨海路</text>
+ <text x="-42" y="-138" fill="#a4a9ae" letter-spacing="6">学林路</text>
+ <text x="95" y="201" fill="#588aa6" letter-spacing="13" transform="rotate(-20 95 201)">云岬河</text>
+</g>
