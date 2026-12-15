@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       asset:
-        description: Windows release asset ID
+        description: Windows asset ID from a published release (read-only token)
         required: true
         type: string
       sha256:
@@ -58,7 +58,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          path: evidence
+          path: |
+            evidence/smoke.txt
+            evidence/window.png
           name: desktop-smoke
           retention-days: 1
           if-no-files-found: ignore
