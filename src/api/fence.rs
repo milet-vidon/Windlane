@@ -744,7 +744,7 @@ mod tests {
     use super::*;
 
     /// 配置映射等价性：锚点成对注入 → env_anchor 返回 Some；
-    /// 撤销后回落 None（走围栏质心）。成对校验本身在 pace-forge-config 测。
+    /// 撤销后回落 None（走围栏质心）。成对校验本身在 windlane-settings 测。
     #[test]
     fn anchor_pair_comes_from_config() {
         assert_eq!(env_anchor(), None, "默认无锚点");

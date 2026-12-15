@@ -10,7 +10,9 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from mimetypes import guess_type
 
-ROOT = Path(__file__).resolve().parents[2] / 'web/dist'
+import tomllib
+ROOT = Path(__file__).resolve().parents[2] / 'console/dist'
+VERSION = tomllib.loads((ROOT.parents[1] / 'Cargo.toml').read_text())['package']['version']
 MODES = ['dashboard','picker','login','unlock']
 SCHOOL = '云岬大学 · 滨海校区'
 ACCOUNTS = [
@@ -56,7 +58,7 @@ def api(route,q,mode,method):
         if route=='/api/plan' and method=='POST':
             return dict(coords=path(2),fence=FENCES[0],mode='free',issues=[],issueSummary='演示路线',pointCount=len(path(2)),actualLength=2000,avgCadence=160,bucketCount=0,note='离线示例，无真实请求。')
         raise ValueError('离线预览不执行登录、保存或提交。')
-    if route=='/api/health': return dict(version='0.1.14',ok=True)
+    if route=='/api/health': return dict(version=VERSION,ok=True)
     if route=='/api/me':
         if mode=='dashboard': return ME
         raise ValueError('未登录')
@@ -88,7 +90,7 @@ def api(route,q,mode,method):
                     platforms=[dict(code='DEMO',name='示例平台',soc='arm64')],
                     results=[it for it in devs if it['brand'] in q.get('brand',[it['brand']]) and query in str(it).casefold()])
     if route=='/api/starttimes':return dict(startMs=int(EPOCH*1000),startText='17:30',stopText='17:49',clamped=False)
-    if route=='/api/netcheck':return dict(items=[],version='0.1.14',hint='离线预览不发出外部请求。')
+    if route=='/api/netcheck':return dict(items=[],version=VERSION,hint='离线预览不发出外部请求。')
     raise ValueError('离线预览不执行该请求。')
 
 def tile(z,x,y):

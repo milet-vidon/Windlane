@@ -1,0 +1,14 @@
+<article class="overview" aria-label="跑步概览">
+  <section class="totals">
+    <div class="totals-caption"><svg class="icon" aria-hidden="true"><use href="#i-run"/></svg><strong id="summaryLabel">近期跑步</strong></div>
+    <div class="stats">
+      <div><span>累计里程</span><b id="recentKm">—</b><small>km</small></div>
+      <div><span>平均配速</span><b id="recentPace">—</b><small>/km</small></div>
+      <div><span>有效记录</span><b id="recentValid">—</b><small>次</small></div>
+    </div>
+  </section>
+  <section class="trends" aria-label="按里程查看记录">
+    <div class="trend-caption"><strong>单次里程</strong><output id="barInfo">选择一条记录</output></div>
+    <div id="distanceBars" role="group" aria-label="从早到晚，选择记录查看轨迹"></div>
+  </section>
+</article>

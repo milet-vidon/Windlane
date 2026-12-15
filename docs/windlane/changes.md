@@ -1,10 +1,16 @@
-# Windlane 0.1.14 改版记录
+# Windlane 1.0.0 改版记录
 
 ## 版本基线
 
-使用用户提供的 `pace-forge-0.1.14` 源码为基线。其前端比原 Linux 目录的 `pace-forge-local` 多出历史路线相关选项。这里保留完整源码界面。沿用原 API、授权检查、提交确认、会话目录、浏览器本地路线键与数据格式。上游账号、网络协议和路线计算不随品牌更名而重写。
+基于 Pace Forge 0.1.14 开始独立维护。沿用原 API、授权检查、提交确认、会话目录、浏览器本地路线键与数据格式。上游账号、网络协议和路线计算不随品牌更名而重写。
 
 界面从原来的长表单拆成工作台、记录面板及独立对话框。手绘、选点和禁区编辑互斥。查看记录时退出编辑状态，保留已画内容。快速切换记录时只显示最近一次选择的结果。账号身份变化时重新载入工作台，避免显示其他账号的详情。计时显示先取整再拆分分钟与秒。
+
+## 工作台和工程结构
+
+桌面端采用侧边导航、地图和独立参数面板。窄屏使用底部导航。里程柱状图根据加载的记录排序，保留原列表索引，选柱后同步轨迹详情。快速查找只在当前页面的菜单和已加载记录里搜索。搜索结果只能导航，不触发提交或修改账号。
+
+`console/` 同时管理前端源码、测试与可嵌入的静态文件。构建时检查前端版本与主程序版本一致。CLI 参数解析与命令调度分离，Web 服务在业务路由前统一检查来源。模块分工及构建方法见[开发说明](../../CONTRIBUTING.md)。
 
 ## 交付与验收
 
@@ -16,7 +22,7 @@
 
 新增 `features/geo/route-shape.js` 和 `features/records/route-focus.js`，分别处理折线投影、开闭路线裁剪以及地图、点位和表单同步。从记录复用、载入收藏或切回历史路线时默认使用记分跑，默认不生成操场环线。选段支持回放、收藏与重置，点击相距过远的点不会更改选择。进入记录页时暂时隐藏选段，返回后恢复。点位查询与预览忽略切换路线之前发出的过期响应。自定义路径末点与设置终点吻合时，不再自动补回起点的直线。
 
-选取起终点时允许离原线 50 米。查点后显示各点到所选折线的距离，15 米内的数量仅供地图对照。点位数量和位置以服务端为准。演示数据不关联真实账号，运行 `node web/test.mjs` 可复查路线几何及原界面的兼容性。
+选取起终点时允许离原线 50 米。查点后显示各点到所选折线的距离，15 米内的数量仅供地图对照。点位数量和位置以服务端为准。演示数据不关联真实账号，运行 `node console/test.mjs` 可复查路线几何及原界面的兼容性。
 
 ## 重叠围栏和点位查询
 
@@ -30,6 +36,6 @@
 
 ## 美术资源
 
-登录页与概览共用内置图像生成工具 imagegen 生成的原创插画。源路径为 `src/web/frontend/art/sunrise.png`，构建路径为 `web/dist/assets/sunrise.png`。图标和标志由页面内 SVG 定义。下方保留生成插画时使用的完整提示词。
+登录页使用内置图像生成工具 imagegen 生成的原创插画。源路径为 `console/src/art/sunrise.png`，构建路径为 `console/dist/assets/sunrise.png`。图标和标志由页面内 SVG 定义。下方保留生成插画时使用的完整提示词。
 
 > An original and very beautiful graphic art print for an upscale athletics running app login screen. No text anywhere. Portrait 4:5 full bleed. A single athletic adult woman with windblown long black tied ponytail, light ivory sports tank, dark navy running shorts, tiny tangerine racing shoes, in a powerful full-body running stride to the right, seen slightly from behind in profile, normal athletic proportions. Place her at 54% across and 54% down, about 35% of the image height. She is running on a sweeping vermilion orange-red outdoor athletics track with dramatically curving foreshortened ivory parallel lane lines, at sunrise next to a calm lake. Long navy shadow sweeping to lower left. Large pale golden circular sun disk at right, layered distant rows of indigo and blue misty foothills, a few tall dark pines on left, rolling horizon, a little light catching lake. Cream apricot sunlit sky above, fine horizontal streak clouds, a few distant bird silhouettes. Top left has quiet open sky. Dynamic, energetic, powerful, optimistically cinematic. Compose like a gorgeous vintage Japanese graphic travel poster crossed with a sophisticated contemporary sports editorial illustration, sharp simple geometric shapes with subtle tactile screenprint grain and rich light, gradations and depth, high contrast. Restrained palette of vivid vermilion, dark midnight ink blue, apricot cream and cool dusky periwinkle blue. Artwork covers all edges, absolutely no letters, words, lane numbers, logos, signs, frames or watermarks. No UI, not a mockup.

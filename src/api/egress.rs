@@ -20,7 +20,7 @@
 //!   任何功能，也不在界面弹错误；
 //! - 结果缓存 5 分钟：控制台每次刷新页面都会来问，免费接口不能这么刷。
 //!
-//! 注意显示侧（web/index.html）拿到的 `ip` 字符串来自外部接口，渲染必须
+//! 注意显示侧（console/src/index.html）拿到的 `ip` 字符串来自外部接口，渲染必须
 //! 走 `textContent`，不许拼 `innerHTML`。
 
 use crate::error::{Error, ErrorKind};

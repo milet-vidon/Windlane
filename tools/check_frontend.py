@@ -8,7 +8,7 @@ import re
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-WEB=HERE.parent / "web"
+WEB=HERE.parent / "console"
 CONTROLS = {'input','select','button','textarea','form'}
 DYNAMIC_SRC = re.compile(r"""['"`](/api/[a-zA-Z0-9_./-]+)""")
 

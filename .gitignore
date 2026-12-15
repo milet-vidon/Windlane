@@ -21,4 +21,4 @@ pace-forge-device-id*
 /windlane.exe
 
 # 前端构建依赖与产物以外的中间物
-web/node_modules/
+console/node_modules/

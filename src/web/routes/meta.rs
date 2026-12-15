@@ -361,7 +361,10 @@ pub(crate) fn handle_netcheck(request: tiny_http::Request) -> Result<(), Error> 
     for host in crate::track::roadnet::OVERPASS_HOSTS {
         let t0 = Instant::now();
         let (ok, detail) = match ureq::get(&format!("{host}?data={enc}"))
-            .set("User-Agent", "pace-forge/0.1 (netcheck)")
+            .set(
+                "User-Agent",
+                concat!("Windlane/", env!("CARGO_PKG_VERSION"), " (netcheck)"),
+            )
             .timeout(Duration::from_secs(8))
             .call()
         {
@@ -384,7 +387,10 @@ pub(crate) fn handle_netcheck(request: tiny_http::Request) -> Result<(), Error> 
     let tile = "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=3360&y=1558&z=17";
     let t0 = Instant::now();
     let (ok, detail) = match ureq::get(tile)
-        .set("User-Agent", "Mozilla/5.0 (compatible; pace-forge/0.1)")
+        .set(
+            "User-Agent",
+            concat!("Windlane/", env!("CARGO_PKG_VERSION"), " (netcheck)"),
+        )
         .set("Referer", "https://www.amap.com/")
         .timeout(Duration::from_secs(6))
         .call()

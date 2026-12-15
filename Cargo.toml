@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/pace-forge-config", "crates/pace-forge-protocol"]
+members = ["modules/settings", "modules/protocol"]
 
 # Lint baseline for the whole workspace (#58). Anything not listed here keeps
 # the default setting. `missing_docs` is on (every public item says what it is
@@ -36,7 +36,7 @@ toml = "1.1.4"
 
 [package]
 name = "windlane"
-version = "0.1.14"
+version = "1.0.0"
 edition = "2024"
 # 依赖链把 icu_* 钉在 1.88（idna → url → ureq），低于这个版本直接编译不过。
 rust-version = "1.88"
@@ -62,8 +62,8 @@ name = "windlane"
 
 [dependencies]
 # --- 配置层 ---
-pace-forge-config = { path = "crates/pace-forge-config" }
-pace-forge-protocol = { path = "crates/pace-forge-protocol" }
+windlane-settings = { path = "modules/settings" }
+windlane-protocol = { path = "modules/protocol" }
 # --- 错误层 ---
 thiserror = "2"
 # --- 协议层 ---

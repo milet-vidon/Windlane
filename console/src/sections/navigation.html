@@ -1,0 +1,20 @@
+<header class="rail">
+  <div class="product">
+    <svg viewBox="0 0 58 40" aria-hidden="true"><use href="#w-mark"/></svg>
+    <div><strong>逐风</strong><small>WINDLANE</small></div>
+  </div>
+  <nav aria-label="工作台">
+    <button data-workspace="plan" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-route"/></svg>路线规划</button>
+    <button data-workspace="records" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>跑步记录</button>
+    <button id="semBtn" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>学期进度</button>
+    <button data-open="settingsDialog" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>设置</button>
+  </nav>
+  <button class="jump" data-open="jumpDialog" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k" title="快速查找 (Ctrl+K)">
+    <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>快速查找</span><kbd>Ctrl K</kbd>
+  </button>
+  <button class="profile" data-open="accountsDialog" aria-haspopup="dialog" aria-label="账号管理">
+    <span class="avatar" id="ava">·</span>
+    <span class="who"><strong id="uname">—</strong><span id="uinfo"></span></span>
+  </button>
+  <span class="rail-version">v{{version}}</span>
+</header>

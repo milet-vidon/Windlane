@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#17223b">
+<title>逐风 Windlane · 路线工作台</title>
+<script>
+(() => {
+  const url = new URL(location.href);
+  if (url.searchParams.has('token')) {
+    url.searchParams.delete('token');
+    try { history.replaceState(null, '', url.href); }
+    catch (_) { location.replace(url.href); }
+  }
+})();
+</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 48'%3E%3Crect width='56' height='48' rx='11' fill='%23fc5927'/%3E%3Cpath fill='white' d='M4 10h9l4 17 9-17h7l3 17 8-17h9L38 38h-8l-3-16-9 16h-7z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/assets/console.css">
+</head>
+<body>
+<!-- section:icons -->
+<!-- section:identity -->
+<div id="app" style="display:none">
+  <!-- section:navigation -->
+  <main class="workspace">
+    <div class="column" id="controlColumn">
+      <!-- section:planner -->
+      <!-- section:records -->
+    </div>
+    <div class="stage">
+      <!-- section:overview -->
+      <!-- section:atlas -->
+    </div>
+  </main>
+  <!-- section:dialogs -->
+  <!-- section:quick-find -->
+</div>
+<noscript>逐风需要浏览器启用 JavaScript。</noscript>
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/js/bundle.js"></script>
+</body>
+</html>

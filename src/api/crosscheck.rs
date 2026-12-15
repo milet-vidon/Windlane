@@ -477,7 +477,7 @@ mod tests {
 
     /// 配置映射等价性：tz_offset 从配置层来，描述行带来源标注。
     /// Guard 手工构造的 Config 不带来源 → 显示「默认」；注入来源分支在
-    /// pace-forge-config 的加载测试里覆盖。
+    /// windlane-settings 的加载测试里覆盖。
     #[test]
     fn tz_offset_comes_from_config() {
         assert_eq!(tz_offset_sec(), 8 * 3600, "默认东八区");

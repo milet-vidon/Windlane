@@ -1,0 +1,42 @@
+启动与设置
+  windlane                        启动本机控制台并尝试打开浏览器
+  windlane web [addr]             监听指定地址，默认 127.0.0.1:9999
+  windlane devices                查看设备信息
+  windlane version                查看版本
+  windlane help                   查看本页
+
+账号与记录
+  windlane login <手机号> <密码>  登录并保存会话。建议优先在网页登录
+  windlane relogin                使用本机保存的登录信息
+  windlane logout                 退出当前账号
+  windlane semester               查看学期目标和进度
+  windlane record <rrid>          查看单条记录
+  windlane review [N]             查看最近 N 条审核状态，默认 10 条
+  windlane cheat                  查询账号状态
+  windlane export-records [N] [out.json] [--force]
+                                  导出最近 N 条记录，默认 20 条
+
+本地工具
+  windlane check [km] [min]       离线检查轨迹
+  windlane stadium [圈] [道次]    查看操场参数
+  windlane crosscheck <json>      汇总导出文件的里程、时间与配速
+  windlane audit <json>           查看跨记录检查结果
+  windlane suggest <json>         查看检查结果和建议
+  windlane tracks <json> [--top N]
+                                  比较轨迹，按相似度排序
+
+在线操作
+  windlane dry [km] [min]         预览路线，不提交
+  windlane run [km] [min] [-y]    记分跑
+  windlane run-free [km] [min] [-y]
+                                  户外跑
+  windlane at <HH:MM> [km] [min] [--days N]
+  windlane ago <分钟> [km] [min]
+  windlane rand [km] [min] [--days N]
+  windlane ai-list
+  windlane ai-records <id> [N]
+  windlane ai <id> <成绩> [--minutes] [--days N] [-y]
+
+在线操作需要已保存的登录会话。-y 会跳过提交确认。
+可用 --config <路径> 指定配置文件。默认查找 ./config.toml 和
+~/.pace-forge/config.toml。PACE_* 环境变量优先，详见 config.example.toml。

@@ -84,7 +84,7 @@ def release_files(target: str, version: str, revision: str | None) -> dict[str, 
         "LICENSE": (REPO_ROOT / "LICENSE", 0o644),
         "THIRD-PARTY.md": (REPO_ROOT / "THIRD-PARTY.md", 0o644),
         NEKO_LICENSE: (REPO_ROOT / NEKO_LICENSE, 0o644),
-        LEAFLET_LICENSE: (REPO_ROOT / "src/web/frontend/vendor/leaflet/LICENSE", 0o644),
+        LEAFLET_LICENSE: (REPO_ROOT / "console/src/vendor/leaflet/LICENSE", 0o644),
         launcher_name: (REPO_ROOT / "tools" / "release" / launcher_name, 0o755),
     }
     files: dict[str, tuple[bytes, int]] = {}

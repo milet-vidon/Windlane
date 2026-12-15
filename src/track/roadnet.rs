@@ -84,7 +84,10 @@ fn cooling_at(now_ms: u64, down_at_ms: u64) -> bool {
 /// 打单个端点。
 fn post_one(host: &str, body: &str) -> Result<String, Error> {
     match ureq::post(host)
-        .set("User-Agent", "pace-forge/0.1 (route planning)")
+        .set(
+            "User-Agent",
+            concat!("Windlane/", env!("CARGO_PKG_VERSION"), " (route planning)"),
+        )
         .set("Content-Type", "application/x-www-form-urlencoded")
         .timeout(HOST_TIMEOUT)
         .send_string(body)

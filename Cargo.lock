@@ -645,30 +645,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d05e27ee213611ffe7d6348b942e8f942b37114c00cc03cec254295a4a17852e"
 
 [[package]]
-name = "pace-forge-config"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "pace-forge-protocol"
-version = "0.1.0"
-dependencies = [
- "aes",
- "base64",
- "cbc",
- "md-5",
- "rand 0.10.4",
- "rsa",
- "serde_json",
- "sha2 0.11.1",
- "thiserror",
-]
-
-[[package]]
 name = "pem-rfc7468"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1288,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "windlane"
-version = "0.1.14"
+version = "1.0.0"
 dependencies = [
  "aes",
  "base64",
@@ -1296,8 +1272,6 @@ dependencies = [
  "flate2",
  "image",
  "md-5",
- "pace-forge-config",
- "pace-forge-protocol",
  "rand 0.10.4",
  "rsa",
  "serde",
@@ -1308,6 +1282,32 @@ dependencies = [
  "tiny_http",
  "ureq",
  "webpki-roots 1.0.11",
+ "windlane-protocol",
+ "windlane-settings",
+]
+
+[[package]]
+name = "windlane-protocol"
+version = "1.0.0"
+dependencies = [
+ "aes",
+ "base64",
+ "cbc",
+ "md-5",
+ "rand 0.10.4",
+ "rsa",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror",
+]
+
+[[package]]
+name = "windlane-settings"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

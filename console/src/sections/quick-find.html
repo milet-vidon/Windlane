@@ -1,0 +1,13 @@
+<dialog id="jumpDialog" aria-labelledby="jumpTitle">
+  <header class="dialog-head">
+    <h2 id="jumpTitle">快速查找</h2>
+    <button class="dialog-close" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <div class="quick-body">
+    <div class="input-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input id="jumpInput" type="search" aria-label="查找功能或近期记录" placeholder="输入功能、日期、里程或记录编号" autocomplete="off" autofocus>
+    </div>
+    <div id="jumpList" aria-label="查找结果"></div>
+    <p class="hint">↑ ↓ 切换　Enter 打开　Esc 关闭</p>
+  </div>
+</dialog>

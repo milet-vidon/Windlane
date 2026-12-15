@@ -1,4 +1,4 @@
-# 逐风 Windlane 0.1.14 · 上游与第三方声明
+# 逐风 Windlane 1.0.0 · 上游与第三方声明
 
 ## 工程来源与改动
 
@@ -6,7 +6,7 @@
 
 > Copyright (c) 2026 IRmsk
 
-本次改版将 Rust 主包与可执行文件命名为 `windlane`，将前端工程命名为 `windlane-console`。新版工作台重新设计了登录页、路线规划、跑步记录、地图和设置界面，并调整了前端构建、命令行提示、启动脚本与发行包校验。原有的配置环境变量与用户数据目录保持兼容。版本号沿用上游源码版本，逐风是独立改版。
+本次改版将 Rust 主包与可执行文件命名为 `windlane`，将前端工程命名为 `windlane-console`。新版工作台重新设计了登录页、路线规划、跑步记录、地图和设置界面，并调整了前端构建、命令行提示、启动脚本与发行包校验。原有的配置环境变量与用户数据目录保持兼容。逐风自 1.0.0 起独立编号，重新组织了前端工程、控制台服务与命令行入口，增加了里程图表与快速记录切换。
 
 ## NekoSportsWorldTool
 
@@ -37,6 +37,6 @@
 | --- | --- | --- |
 | pace-forge 的 MIT 部分 | `LICENSE` | `LICENSE` |
 | NekoSportsWorldTool 衍生代码 | `THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt` | `THIRD-PARTY-LICENSES/NekoSportsWorldTool-CC-BY-NC-4.0.txt` |
-| Leaflet | `src/web/frontend/vendor/leaflet/LICENSE` | `THIRD-PARTY-LICENSES/Leaflet-BSD-2-Clause.txt` |
+| Leaflet | `console/src/vendor/leaflet/LICENSE` | `THIRD-PARTY-LICENSES/Leaflet-BSD-2-Clause.txt` |
 
 其他 Rust 依赖的名称与版本记录在源码的 `Cargo.lock` 中，各依赖保留自身的许可。

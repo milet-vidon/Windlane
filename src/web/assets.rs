@@ -9,8 +9,8 @@
 
 //! 控制台前端静态资源表：骨架页、css 与打包后的 js，经 `respond_static` 下发。
 //!
-//! 内容来自 `web/dist`（Node.js 离线构建产物，随仓库提交）：源在
-//! `src/web/frontend`，`web/build.mjs` 负责拼接/压缩/拷贝。
+//! 内容来自 `console/dist`（Node.js 离线构建产物，随仓库提交）：源在
+//! `console/src`，`console/build.mjs` 负责拼接/压缩/拷贝。
 //! 已有构建产物时也能直接 cargo build。
 
 /// Web 控制台首页骨架。样式与脚本经 `<link>` / `<script src>` 引用
@@ -20,68 +20,68 @@
 /// 所有资源都随二进制走，**没有外链**：早先 Leaflet 从 unpkg 拉，校园网或
 /// 浏览器策略一旦拦掉，地图脚本不执行、整页交互跟着静默失效（#86 的现场）
 /// ——即使那次真因是 boot.js 的语法错误，外链本身也是同一类风险。
-pub(super) const INDEX_HTML: &str = include_str!("../../web/dist/index.html");
+pub(super) const INDEX_HTML: &str = include_str!("../../console/dist/index.html");
 
 /// 本地静态资源表 `(路由路径, 内容, Content-Type)`，是前端拆分文件的唯一清单。
 ///
 /// 内容一律按字节存：png（Leaflet 的默认图标）没法用 `&str`。
 ///
 /// 浏览器按骨架里的引用逐个拉取。各功能脚本 之间的执行顺序（顶层 const/let
-/// 不提升，后面文件直接引用 core.js 的绑定）由构建侧 `web/build.mjs`
+/// 不提升，后面文件直接引用 core.js 的绑定）由构建侧 `console/build.mjs`
 /// 的 scripts 列表保证，拼接产物是单个 `/js/bundle.js`。本表的行序无关紧要。
 pub(super) const STATIC_ASSETS: &[(&str, &[u8], &str)] = &[
     (
         "/assets/console.css",
-        include_str!("../../web/dist/assets/console.css").as_bytes(),
+        include_str!("../../console/dist/assets/console.css").as_bytes(),
         "text/css; charset=utf-8",
     ),
-    // 功能脚本 由 web/build.mjs 按骨架顺序拼成单文件；
+    // 功能脚本 由 console/build.mjs 按骨架顺序拼成单文件；
     // 顺序约束在构建侧的 scripts 列表，改顺序要同步改那里。
     (
         "/js/bundle.js",
-        include_str!("../../web/dist/js/bundle.js").as_bytes(),
+        include_str!("../../console/dist/js/bundle.js").as_bytes(),
         "application/javascript; charset=utf-8",
     ),
     (
         "/assets/sunrise.png",
-        include_bytes!("../../web/dist/assets/sunrise.png"),
+        include_bytes!("../../console/dist/assets/sunrise.png"),
         "image/png",
     ),
     // Leaflet 1.9.4，BSD-2-Clause，许可证见 vendor/leaflet/LICENSE。
     // 构建时原样拷贝（不改字节），css 的 url(images/…) 与运行期图标路径都按此路由。
     (
         "/vendor/leaflet/leaflet.js",
-        include_bytes!("../../web/dist/vendor/leaflet/leaflet.js"),
+        include_bytes!("../../console/dist/vendor/leaflet/leaflet.js"),
         "application/javascript; charset=utf-8",
     ),
     (
         "/vendor/leaflet/leaflet.css",
-        include_bytes!("../../web/dist/vendor/leaflet/leaflet.css"),
+        include_bytes!("../../console/dist/vendor/leaflet/leaflet.css"),
         "text/css; charset=utf-8",
     ),
     (
         "/vendor/leaflet/images/marker-icon.png",
-        include_bytes!("../../web/dist/vendor/leaflet/images/marker-icon.png"),
+        include_bytes!("../../console/dist/vendor/leaflet/images/marker-icon.png"),
         "image/png",
     ),
     (
         "/vendor/leaflet/images/marker-icon-2x.png",
-        include_bytes!("../../web/dist/vendor/leaflet/images/marker-icon-2x.png"),
+        include_bytes!("../../console/dist/vendor/leaflet/images/marker-icon-2x.png"),
         "image/png",
     ),
     (
         "/vendor/leaflet/images/marker-shadow.png",
-        include_bytes!("../../web/dist/vendor/leaflet/images/marker-shadow.png"),
+        include_bytes!("../../console/dist/vendor/leaflet/images/marker-shadow.png"),
         "image/png",
     ),
     (
         "/vendor/leaflet/images/layers.png",
-        include_bytes!("../../web/dist/vendor/leaflet/images/layers.png"),
+        include_bytes!("../../console/dist/vendor/leaflet/images/layers.png"),
         "image/png",
     ),
     (
         "/vendor/leaflet/images/layers-2x.png",
-        include_bytes!("../../web/dist/vendor/leaflet/images/layers-2x.png"),
+        include_bytes!("../../console/dist/vendor/leaflet/images/layers-2x.png"),
         "image/png",
     ),
 ];

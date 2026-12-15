@@ -194,7 +194,6 @@ def make_demo():
 #runBtn:disabled{background:var(--line);color:var(--muted);border-color:transparent;opacity:1;box-shadow:none}
 """
     doc=once('<link rel="stylesheet" href="/assets/console.css">','<style>'+style+'</style>',doc)
-    doc=once('src="/assets/sunrise.png"','src="'+image(ROOT/'assets/sunrise.png')+'"',doc)
     libraries=(LEAFLET/'leaflet.js').read_text().split('//# sourceMappingURL=')[0]
     app=preview_bundle()
     scripts=[]
