@@ -33,7 +33,7 @@ for size in 40 60; do
 done
 plutil -lint "$bundle/Info.plist"
 file "$bundle/Windlane"
-xcrun lipo -verify_arch arm64 "$bundle/Windlane"
+xcrun lipo "$bundle/Windlane" -verify_arch arm64
 xcrun vtool -show-build "$bundle/Windlane"
 otool -L "$bundle/Windlane"
 out="$PWD/release/windlane-v$version-ios-unsigned.ipa"
