@@ -1,6 +1,6 @@
 [package]
 name = "windlane-protocol"
-version = "1.0.0"
+version = "1.0.4"
 publish = false
 edition = "2024"
 rust-version = "1.88"

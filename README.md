@@ -1,4 +1,4 @@
-# 逐风 Windlane 1.0
+# 逐风 Windlane 1.0.4
 
 逐风是一款第三方路线工具，可查看跑步记录、在地图上选取历史路段并预览路线。电脑端使用独立窗口，无需手动启动服务或打开浏览器。
 
@@ -15,10 +15,10 @@
 
 | 设备 | 下载文件 | 打开方式 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `windlane-v1.0-windows-x86_64.exe` | 双击 EXE 打开逐风 |
-| Ubuntu 24.04 / Debian 12 及以上，amd64 | `windlane_1.0_amd64.deb` | 安装后在应用菜单点击「逐风 Windlane」 |
-| 其他兼容的 Linux x64 桌面 | `windlane-v1.0-linux-x86_64.tar.gz` | 解压后双击 `windlane`，或在解压目录运行 `./windlane` |
-| Android 8.0 及以上，ARM64 / x86_64 | `windlane-v1.0-android.apk` | 安装后点「逐风」，可独立运行 |
+| Windows 10 / 11 x64 | `windlane-v1.0.4-windows-x86_64.exe` | 双击 EXE 打开逐风 |
+| Ubuntu 24.04 / Debian 12 及以上，amd64 | `windlane_1.0.4_amd64.deb` | 安装后在应用菜单点击「逐风 Windlane」 |
+| 其他兼容的 Linux x64 桌面 | `windlane-v1.0.4-linux-x86_64.tar.gz` | 解压后双击 `windlane`，或在解压目录运行 `./windlane` |
+| Android 8.0 及以上，ARM64 / x86_64 | `windlane-v1.0.4-android.apk` | 安装后点「逐风」，可独立运行 |
 
 ## 安装与更新
 
@@ -26,10 +26,10 @@
 - **Ubuntu / Debian**　在下载目录执行下面的命令，系统会同时处理所需依赖。
 
 ```sh
-sudo apt install ./windlane_1.0_amd64.deb
+sudo apt install ./windlane_1.0.4_amd64.deb
 ```
 
-已装好依赖的电脑也可以运行 `sudo dpkg -i ./windlane_1.0_amd64.deb`。如果依赖不全，请再运行上面的 apt 命令。系统显示的版本前缀 `1:` 用于保证旧版可以直接升级。
+已装好依赖的电脑也可以运行 `sudo dpkg -i ./windlane_1.0.4_amd64.deb`。如果依赖不全，请再运行上面的 apt 命令。系统显示的版本前缀 `1:` 用于保证旧版可以直接升级。
 
 - **其他 Linux**　需要 glibc 2.35 及以上、GTK 3、WebKitGTK 4.1（2.38 及以上）、Ayatana AppIndicator 和系统 CA 证书。若解压后无法双击运行，请在该目录执行 `chmod +x windlane`。
 - **Android**　下载 APK 后安装。已安装旧版的设备可以直接更新，无需先卸载。旧设备请更新并启用系统 WebView。
@@ -46,6 +46,7 @@ sudo apt install ./windlane_1.0_amd64.deb
 - **选择记录**　概览图的每根柱代表一次跑步。点击柱子切换地图上的轨迹，查看当天的距离、用时和配速。统计数据只包含本次加载的记录。查看学期累计数据请点「学期进度」。
 - **快速查找**　点放大镜或按 `Ctrl+K`，输入日期、公里数、记录编号或功能名称。用方向键选择，按回车打开。按 `Esc` 返回。
 - **地图与参数**　电脑端在地图右侧调整路线。手机端用底部导航切换页面，点「看地图」定位到地图，点「回到设置」继续编辑。
+- **海拔设置**　在「更多参数」中同时填写最低和最高海拔，预览和提交都会优先使用手动区间。两项留空、只填一项或区间无效时，默认使用 35～49 米。手动区间的高差须大于 1 米。
 - **账号管理**　点击头像切换账号。「退出」会保留本机保存的登录信息。要从本机移除账号，请在对应账号旁点击「删除」并核对确认提示。
 
 ## 查看记录与复用路线
