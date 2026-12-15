@@ -7,3 +7,5 @@ console/src/vendor/** -text !eol
 console/*.mjs text eol=lf
 tools/release/*.sh text eol=lf
 tools/release/*.cmd text eol=crlf
+
+.githooks/** text eol=lf

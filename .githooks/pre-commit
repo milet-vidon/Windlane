@@ -1,0 +1,4 @@
+#!/bin/sh
+# Git invokes pre-commit at the worktree root. Inspect the index, not local edits.
+set -eu
+exec python3 -B tools/check_secrets.py --staged

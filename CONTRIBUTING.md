@@ -27,6 +27,7 @@ Linux 构建需要 GTK 3、WebKitGTK 4.1、Ayatana AppIndicator 的开发包及 
 node console/build.mjs
 node console/test.mjs
 python3 tools/check_frontend.py
+python3 -B -m unittest discover -s tools -p 'test_*.py'
 cargo fmt --all -- --check
 cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -34,6 +35,20 @@ cargo build --locked --release
 ```
 
 `console/controls-0.1.14.json` 来自上游 0.1.14 控制台 的结构快照。检查器核对字段类型、范围、默认值、选项和接口字面路径。它不检查真实账号是否能登录。请勿用真实账号做自动回归测试。
+
+### 凭据和安装包检查
+
+运行 `python3 -B tools/check_secrets.py --staged` 可检查即将提交的文件。要在本地提交时自动执行，请先确认仓库没有其他提交钩子，并审阅对应脚本。Linux 可运行 `git config --local core.hooksPath .githooks`，Git for Windows 可运行 `git config --local core.hooksPath .githooks/windows`，后者需要能用 `python` 调用 Python 3。
+
+在装有 Python 3.11 或更高版本及 `dpkg-deb` 的 Linux 上，可运行以下命令检查完整发布目录。默认目录为 `release/`，也可传入其他目录路径。
+
+```sh
+python3 -B tools/check_release_privacy.py
+```
+
+目录应包含 Windows EXE、Linux 便携包和 DEB、Android APK 以及对应的 SHA256SUMS 文件，另可保留 APK 的单独摘要。工具只读检查摘要、归档文件清单、两个 Linux 主程序的一致性，以及常见凭据、用户目录和内嵌源码映射。Windows EXE 仅检查摘要和可直接读取的字节。发现异常时命令以非零状态退出。
+
+检查范围有限。摘要只能核对文件与清单是否一致，无法证明发布者身份。内嵌网页仍可能被读取，检查通过也无法保证程序不能被反编译。
 
 ### 发布版本与许可
 

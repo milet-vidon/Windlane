@@ -1,0 +1,7 @@
+#!/usr/bin/env python
+"""Run the index-only check from Git for Windows, using this interpreter."""
+import runpy
+import sys
+
+sys.argv = ["tools/check_secrets.py", "--staged"]
+runpy.run_path(sys.argv[0], run_name="__main__")
