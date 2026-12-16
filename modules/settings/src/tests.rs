@@ -309,26 +309,37 @@ fn numeric_boundaries_match_legacy() {
 /// 布尔词汇表：统一后的 0/1、true/false、yes/no 全部可用（大小写不敏感）。
 #[test]
 fn bool_vocab_is_unified_and_case_insensitive() {
-    let val = |name: &str, raw: &str| {
-        load_from(None, &|n| (n == name).then(|| raw.to_string()))
-            .unwrap()
-            .run
-            .ignore_daily_limit
+    let parse = |raw: &str| {
+        load_from(None, &|n| {
+            (n == "PACE_PREFER_STADIUM").then(|| raw.to_string())
+        })
+        .map(|cfg| cfg.run.prefer_stadium)
     };
     for t in ["1", "true", "yes", "TRUE", "True", "YES"] {
-        assert!(val("PACE_IGNORE_DAILY_LIMIT", t), "{t} 应为 true");
+        assert!(parse(t).unwrap(), "{t} 应为 true");
     }
     for f in ["0", "false", "no", "FALSE", "No"] {
-        assert!(!val("PACE_IGNORE_DAILY_LIMIT", f), "{f} 应为 false");
+        assert!(!parse(f).unwrap(), "{f} 应为 false");
     }
-    assert!(
-        load_from(None, &|n| {
-            (n == "PACE_IGNORE_DAILY_LIMIT").then(|| "on".to_string())
+    assert!(parse("on").is_err());
+}
+
+#[test]
+fn retired_daily_limit_setting_is_ignored_in_existing_configs() {
+    let path = std::env::temp_dir().join(format!(
+        "pace-legacy-{}-{:x}.toml",
+        std::process::id(),
+        micros()
+    ));
+    for old in [false, true] {
+        std::fs::write(&path, format!("[run]\nignore_daily_limit = {old}\n")).unwrap();
+        let cfg = load_from(Some(path.to_str().unwrap()), &|n| {
+            (n == "PACE_IGNORE_DAILY_LIMIT").then(|| "1".to_string())
         })
-        .is_err()
-    );
-    // 语义修正对照：旧实现连 "0" 都会绕过日上限（存在性判断）
-    assert!(!val("PACE_IGNORE_DAILY_LIMIT", "0"));
+        .unwrap();
+        assert_eq!(cfg, Config::default());
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 /// 枚举键词汇表与旧实现精确对齐（原文匹配，不 trim）。

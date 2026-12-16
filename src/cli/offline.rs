@@ -1,9 +1,9 @@
 //! 离线轨迹检查与场地参数。
 
 /// 完全离线的轨迹体检：不登录、不联网，只看本地合成的数据像不像真跑。
-pub(super) fn check(dist_km: f64, dur_min: f64) {
+pub(super) fn check(dist_km: f64, dur_min: f64) -> Result<(), String> {
     use windlane::track::{
-        KinParams, SimParams, StadiumSpec,
+        SimParams,
         detect::{PointRule, inspect},
         simulate,
     };
@@ -15,27 +15,21 @@ pub(super) fn check(dist_km: f64, dur_min: f64) {
     println!("离线体检：{dist_km:.1} km / {dur_min:.0} 分钟");
     println!("（不登录、不发请求，只验证本地合成数据）\n");
 
-    // 用操场轨迹，几何确定，便于看点位间距
-    let spec = StadiumSpec::new(30.5, 104.0).with_lane(1);
+    let params = windlane::api::flow::RunParams {
+        distance_m: total_m,
+        duration_sec: total_sec,
+        center_lat: 30.5,
+        center_lng: 104.0,
+        prefer_stadium: true,
+        prefer_roads: false,
+        ..Default::default()
+    };
+    let track_points = windlane::api::flow::local_preview_track(&params, start_ms, 1)
+        .map_err(|e| format!("离线规划失败，{e}"))?;
     let lap = windlane::track::lap_length(1);
-    let laps = (total_m / lap).max(0.5);
-    let xy = windlane::track::stadium_track(&spec, laps, 5.0);
-    println!("  轨迹点      {}", xy.len());
-    println!("  绕圈        {laps:.2} 圈（单圈 {lap:.1} m）");
+    println!("  轨迹点      {}", track_points.len());
+    println!("  目标圈数    {:.2} 圈（单圈 {lap:.1} m）", total_m / lap);
 
-    // 上报采样：等时间 5 秒（与 `flow::dry_run` 同一条路径）
-    let times =
-        windlane::track::sample_times(total_sec, start_ms, windlane::track::SAMPLE_INTERVAL_SEC);
-    let track_points = windlane::track::sample_by_time(
-        &xy,
-        &times,
-        start_ms.cast_unsigned(),
-        &KinParams::default(),
-        1.0,
-        8.0,
-        &[],
-        &[],
-    );
     #[expect(clippy::cast_possible_truncation, reason = "轨迹实测值按米取整后使用")]
     let real_len = windlane::track::geo::path_length(
         &track_points
@@ -70,13 +64,7 @@ pub(super) fn check(dist_km: f64, dur_min: f64) {
         seed: start_ms.cast_unsigned(),
         ..Default::default()
     };
-    let sim = match simulate(&pts3, &sp) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("合成失败: {e}");
-            return;
-        }
-    };
+    let sim = simulate(&pts3, &sp).map_err(|e| format!("合成失败，{e}"))?;
 
     println!("  实际里程    {real_len:.1} m");
     print_motion_summary(&sim);
@@ -105,6 +93,7 @@ pub(super) fn check(dist_km: f64, dur_min: f64) {
     // 分桶统计
     let caps: Vec<f64> = sim.speed_buckets.iter().map(|b| b.distance).collect();
     print_bucket_summary(&caps);
+    Ok(())
 }
 
 pub(super) fn print_motion_summary(sim: &windlane::track::SimResult) {

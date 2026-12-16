@@ -151,13 +151,7 @@ fn parse_freeze(rule: &Value, biz: &Value) -> Option<i64> {
     })
 }
 
-/// 步频区间。
-///
-/// 两个值都可能是整数或浮点，也见过倒序下发的，统一成 (小, 大)。
-/// 每日有效里程上限（米）。服务端 `runRuleModel.dayGoal`，读不到为 0。
-///
-/// 老代码在 flow 的配额检查里把 5000 写死，实测该校区 dayGoal=3000：
-/// 超过 3km 的部分服务端根本不计有效里程，程序却放行，白跑还以为在攒进度。
+/// 只保留服务端下发的每日有效里程信息，未下发时为 0。
 fn parse_daily_cap(rule: &Value) -> i64 {
     for key in ["dayGoal", "maleDayUpper", "femaleDayUpper"] {
         if let Some(v) = rule.get(key).and_then(num_of)
@@ -169,32 +163,7 @@ fn parse_daily_cap(rule: &Value) -> i64 {
     0
 }
 
-/// 每日上限默认值：服务端 `dayGoal` 取不到时退回改之前的旧常量。
-pub const DEFAULT_DAILY_CAP_M: i64 = 5000;
-
-/// 取每日上限（米），附带来源说明。
-///
-/// `runMode=1` 的 policy 在有效时段外会回 11016（实测凌晨就是），
-/// 但 `dayGoal` 各模式一致，所以主模式失败时用 `runMode=2` 兜一次。
-#[must_use]
-pub fn daily_cap_m(client: &Client, run_mode: i64) -> (i64, String) {
-    let mut modes = vec![run_mode];
-    if run_mode != 2 {
-        modes.push(2);
-    }
-    for mode in modes {
-        if let Ok(p) = fetch_policy_for(client, mode)
-            && p.daily_cap_m > 0
-        {
-            return (p.daily_cap_m, format!("runMode={mode} dayGoal"));
-        }
-    }
-    (
-        DEFAULT_DAILY_CAP_M,
-        "服务端 dayGoal 未取到，退回默认".to_string(),
-    )
-}
-
+/// 步频区间。兼容整数、浮点和倒序下发的上下界。
 fn parse_steo_range(rule: &Value) -> Option<(i64, i64)> {
     let top = rule.get("stepTop").and_then(serde_json::Value::as_f64)?;
     let bottom = rule.get("stepBottom").and_then(serde_json::Value::as_f64)?;

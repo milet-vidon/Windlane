@@ -45,6 +45,7 @@ pub mod detect;
 pub mod fence_route;
 pub mod geo;
 pub mod kinematics;
+mod noise;
 pub mod planner;
 pub mod preflight;
 pub mod roadnet;
@@ -61,6 +62,7 @@ pub use geo::{distance, path_length, sample_along, scale_to_length};
 pub use kinematics::{
     KinParams, arc_and_curvature, pace_profile, speed_limit_ahead, turn_speed_limit,
 };
+pub(crate) use noise::add_lateral_noise;
 pub use planner::{Checkpoint, PlanRequest, PlanResult, TrackPoint, assign_times, plan};
 pub use preflight::{Check, Issue, Level, Report, inspect, inspect_at};
 pub use simulate::{MotionTotal, SimParams, SimResult, retime, simulate, validate};
@@ -825,24 +827,29 @@ fn seg_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool
 /// 能兜住）。这是**唯一**真正会造成轨迹穿墙的情形，所以判据直接落在它上面：
 /// 弦与楼体相交就补一个上报点绕开。
 fn chord_hits_blocker(a: (f64, f64), b: (f64, f64), blockers: &[Vec<(f64, f64)>]) -> bool {
+    blockers.iter().any(|poly| {
+        fence_route::point_in_poly(poly, a)
+            || fence_route::point_in_poly(poly, b)
+            || chord_crosses_ring(a, b, poly)
+    })
+}
+
+fn chord_crosses_ring(a: (f64, f64), b: (f64, f64), poly: &[(f64, f64)]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
     let mlat = geo::M_PER_DEG_LAT;
     let mlng = geo::m_per_deg_lng(a.0).max(1.0);
     // 以 `a` 为原点换算到米，叉积的量级才够大（见 [`seg_cross`]）
     let to_m = |p: (f64, f64)| ((p.0 - a.0) * mlat, (p.1 - a.1) * mlng);
     let (am, bm) = ((0.0, 0.0), to_m(b));
-    for poly in blockers {
-        if poly.len() < 3 {
-            continue;
-        }
-        if fence_route::point_in_poly(poly, a) || fence_route::point_in_poly(poly, b) {
+    let mut prev = to_m(poly[poly.len() - 1]);
+    for &point in poly {
+        let next = to_m(point);
+        if seg_cross(am, bm, prev, next) {
             return true;
         }
-        let mp: Vec<(f64, f64)> = poly.iter().map(|p| to_m(*p)).collect();
-        for i in 0..mp.len() {
-            if seg_cross(am, bm, mp[i], mp[(i + 1) % mp.len()]) {
-                return true;
-            }
-        }
+        prev = next;
     }
     false
 }
@@ -1023,7 +1030,7 @@ pub fn apply_gps_dropouts(
 /// 在固定时间轴上沿路线取点。用 `run_metrics` 生成分段速度，对时间积分后
 /// 在折线上插值。弯道、障碍和指定点位只影响位置，不增删时间戳。
 ///
-/// 保留原有种子参数以兼容调用方，速度生成不再使用随机数。
+/// 种子控制巡航段快慢交替的时长和幅度。传 0 时保留原有匀速巡航。
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters mirror the fields of the sampled track; see
@@ -1062,7 +1069,7 @@ pub fn sample_by_time(
 pub fn sample_by_time_with_ratio(
     path: &[(f64, f64)],
     times_ms: &[i64],
-    _seed: u64,
+    seed: u64,
     kin: &kinematics::KinParams,
     v_floor: f64,
     v_ceil: f64,
@@ -1115,7 +1122,11 @@ pub fn sample_by_time_with_ratio(
             total_len,
             kin,
             (floor, v_ceil),
-            Some((startup_k.saturating_sub(1), startup_dist_ratio)),
+            Some(kinematics::PacePlan {
+                startup_steps: startup_k.saturating_sub(1),
+                startup_ratio: startup_dist_ratio,
+                seed,
+            }),
         );
         if speeds.len() != dts.len() {
             return Vec::new();
@@ -2875,7 +2886,17 @@ mod tests {
         };
         let track = sample(42);
         assert_eq!(track.len(), times.len());
-        for ((p, t), q) in track.iter().zip(&times).zip(sample(12)) {
+        let other = sample(12);
+        assert!(
+            track
+                .iter()
+                .zip(&other)
+                .any(|(p, q)| { geo::distance((p.lat, p.lon), (q.lat, q.lon)) > 0.5 })
+        );
+        for i in [0, track.len() - 1] {
+            assert_eq!((track[i].lat, track[i].lon), (other[i].lat, other[i].lon));
+        }
+        for ((p, t), q) in track.iter().zip(&times).zip(sample(42)) {
             assert_eq!(&p.time_ms, t);
             assert_eq!((p.lat, p.lon), (q.lat, q.lon));
         }

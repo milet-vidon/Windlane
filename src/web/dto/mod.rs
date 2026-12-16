@@ -5,11 +5,8 @@
 
 //! 网页控制台的请求体契约：每个业务域一个子模块，字段名与前端发来的 JSON 一一对应。
 //!
-//! 为什么字段全用 `Option<T>` + 宽松反序列化：拆 `/api/*` 处理器之前，取值写法是
-//! `body["x"].as_f64().unwrap_or(默认)` ——**类型不对就当没填**。这次只把「收哪些
-//! 字段」挪到一处，不改这个口径，所以给了 `deserialize_with` 的函数都先落到
-//! [`Value`] 再取，遇到字符串、`null`、缺失一律返回 `None`。线上的请求与响应
-//! 逐字节不变，改变的是「字段清单有了单一出处」。
+//! 字段用 `Option<T>` 宽松反序列化，缺失或类型不对时按没填处理。
+//! 普通数字字段只接受 JSON 数字，规划距离还接受能解析为有限数值的字符串。
 //!
 //! 需要严格校验的字段（范围、枚举、非空）仍在处理器里判断，并给出中文原因；
 //! DTO 只负责「有没有、是不是这个类型」。
@@ -140,12 +137,24 @@ mod tests {
         assert_eq!(f.expect_uid, legacy_str(&v, "expectUid"));
     }
 
-    /// 垃圾请求：字符串冒充数字、`null`、布尔冒充数字——旧写法一律当没填，
-    /// DTO 必须同样当没填，不能让整次请求因为一个字段类型不对而失败。
+    #[test]
+    fn numeric_distance_text_keeps_the_requested_kilometers() {
+        for km in [3.5, 6.0, 43.0] {
+            let text = PlanForm::parse(&json!({"distance": format!(" {km} ")}));
+            let number = PlanForm::parse(&json!({"distance": km}));
+            assert_eq!(text.distance_km(), km);
+            assert_eq!(text.distance, number.distance);
+        }
+        for bad in ["NaN", "inf", "1e400", ""] {
+            assert_eq!(PlanForm::parse(&json!({"distance": bad})).distance, None);
+        }
+    }
+
+    /// 无法解析的单个字段按没填处理，保留其他字段。
     #[test]
     fn plan_form_is_lenient_about_wrong_types() {
         let v = json!({
-            "distance": "3.5", "duration": null, "steps": true, "sportType": "1",
+            "distance": "3.5km", "duration": null, "steps": true, "sportType": "1",
             "runMode": 2.5, "startAtMs": "now", "lat": [], "lng": {},
             "coord": 7, "mode": 3, "lane": "4", "endLat": null, "endLng": true,
             "altMin": "120", "altMax": null, "preferRoads": 1, "expectUid": 42,

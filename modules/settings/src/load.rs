@@ -56,6 +56,10 @@ pub(crate) fn load_from(
         let mut flat: Vec<(String, String)> = Vec::new();
         flatten(&doc, String::new(), &path, &mut flat, &mut errs);
         for (key, raw) in flat {
+            // 本地不再检查每日里程，仍允许加载带旧开关的配置文件。
+            if key == "run.ignore_daily_limit" {
+                continue;
+            }
             let Some(entry) = find_entry(&key) else {
                 errs.push(format!(
                     "{}: 未知键 {key:?}。可用键见 config.example.toml",
@@ -242,7 +246,6 @@ impl Config {
                 "run.center_lat" => cfg.run.center_lat = Some(v.as_float()),
                 "run.center_lng" => cfg.run.center_lng = Some(v.as_float()),
                 "run.prefer_stadium" => cfg.run.prefer_stadium = v.as_bool(),
-                "run.ignore_daily_limit" => cfg.run.ignore_daily_limit = v.as_bool(),
                 "run.ignore_cheat_flag" => cfg.run.ignore_cheat_flag = v.as_bool(),
                 "run.debug_order" => cfg.run.debug_order = v.as_bool(),
                 "run.dump_policy" => cfg.run.dump_policy = v.as_str().to_string(),

@@ -155,12 +155,7 @@ pub fn normalize_record(r: &mut Value) {
 /// 从列表响应里取出记录数组，兼容**直接数组**与 **`{"records": [...]}`** 两种形态。
 ///
 /// [`normalize_list`] 把列表响应统一成对象 `{"records": [...], total, page, size}`，
-/// 而 [`list_records`] 的返回值正是这个对象——所以**只判 `as_array()` 拿不到任何
-/// 记录**。这个坑在仓库里已经踩过一次：`semester::derived_count` 里是「数组或
-/// `records` 字段」两解，`flow` 里的日上限统计却只判数组，于是「今日已跑」恒为 0，
-/// 日上限从来没有真正拦过任何一次提交（实测当天已跑 2262m，日志仍报「今日已跑 0m」）。
-///
-/// 两处读同一份数据的地方统一走这里，免得再各写各的。
+/// 学期统计也会通过这里读取 [`list_records`] 返回的对象。
 #[must_use]
 pub fn records_of(v: &Value) -> Vec<Value> {
     match v.as_array() {
@@ -302,18 +297,15 @@ mod tests {
         assert!(records_of(&Value::Null).is_empty());
     }
 
-    /// 守的是「日上限统计」这条链：`list_records` 的返回值（对象）喂给
-    /// `records_of` 必须真的能读出记录，否则「今日已跑」恒为 0 ⇒
-    /// 日上限从来没真正拦过任何一次提交。
     #[test]
-    fn daily_cap_source_is_readable() {
+    fn normalized_records_preserve_total_distance_in_meters() {
         let v = normalize_list(
             json!({"records": [{"startTime": 1_700_000_000_000i64, "totalDis": 2262}]}),
             1,
             30,
         );
         let arr = records_of(&v);
-        assert_eq!(arr.len(), 1, "今日已跑的记录必须读得到");
+        assert_eq!(arr.len(), 1);
         assert_eq!(
             arr[0]["totalDis"].as_f64(),
             Some(2262.0),

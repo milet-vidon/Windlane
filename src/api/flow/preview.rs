@@ -19,7 +19,6 @@ pub(super) struct PlanningMaps {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlanningMode {
-    SinglePass,
     Preview,
     LocalStadium(u8),
 }
@@ -31,6 +30,7 @@ fn local_stadium(p: &RunParams, lane: u8, start_ms: i64) -> TrackStage {
     TrackStage {
         cps: vec![],
         blockers_used: vec![],
+        fence_ring: vec![],
         track: PlanResult {
             actual_length_m: track::path_length(&path),
             points: path
@@ -48,7 +48,12 @@ fn local_stadium(p: &RunParams, lane: u8, start_ms: i64) -> TrackStage {
     }
 }
 
-pub(crate) fn local_preview_track(
+/// 本地预览和命令行体检共用的轨迹采样与里程校正。
+///
+/// # Errors
+///
+/// 参数无效、不可规划或实测长度不足时返回错误。
+pub fn local_preview_track(
     p: &RunParams,
     start_ms: i64,
     lane: u8,
@@ -112,20 +117,9 @@ pub(super) fn plan_sampled(
     for _ in 0..8 {
         let stage = match mode {
             PlanningMode::LocalStadium(lane) => local_stadium(&request, lane, start_ms),
-            _ => plan_stage(&request, points, fence, start_ms, &maps, log)?,
+            PlanningMode::Preview => plan_stage(&request, points, fence, start_ms, &maps, log)?,
         };
-        let sample = sample_stage(
-            p,
-            policy,
-            &stage.track,
-            &stage.cps,
-            &stage.blockers_used,
-            start_ms,
-            log,
-        )?;
-        if mode == PlanningMode::SinglePass {
-            return Ok((stage, sample));
-        }
+        let sample = sample_stage(p, policy, &stage, start_ms, log)?;
         let length = measured_length(&sample.track_points);
         if length + 1e-7 >= p.distance_m {
             return Ok((stage, sample));
@@ -227,6 +221,7 @@ mod tests {
             (30.5, 104.0, 2.0, 720, true),
             (30.5, 104.0, 2.0, 720, false),
             (31.2, 121.5, 1.5, 555, true),
+            (30.5, 104.0, 3.5, 1260, false),
             (39.9, 116.4, 6.0, 2160, true),
         ] {
             let p = RunParams {
@@ -248,6 +243,97 @@ mod tests {
     }
 
     #[test]
+    fn auto_preview_adds_noise_before_measuring_the_full_requested_distance() {
+        let p = RunParams {
+            distance_m: 3500.0,
+            duration_sec: 1260,
+            prefer_roads: false,
+            prefer_stadium: false,
+            seed: 42,
+            ..Default::default()
+        };
+        let policy = PolicyInfo {
+            daily_cap_m: 2000,
+            ..Default::default()
+        };
+        let (mut stage, sample) = plan_sampled(
+            &p,
+            &policy,
+            &PointsContext::default(),
+            None,
+            START,
+            PlanningMode::Preview,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(measured_length(&sample.track_points) >= p.distance_m);
+        // 对同一条规划好的折线跳过变速和横向扰动，核对首尾、时刻和中间坐标。
+        stage.track_mode = "draw";
+        let clean = sample_stage(&p, &policy, &stage, START, &mut |_| {}).unwrap();
+        assert_eq!(sample.timed.first(), clean.timed.first());
+        assert_eq!(sample.timed.last(), clean.timed.last());
+        assert_ne!(sample.timed, clean.timed);
+        assert!(
+            sample
+                .timed
+                .iter()
+                .map(|q| q.2)
+                .eq(clean.timed.iter().map(|q| q.2))
+        );
+    }
+
+    #[test]
+    fn stadium_cruise_still_varies_after_gait_smoothing() {
+        let p = RunParams {
+            center_lat: 30.5,
+            center_lng: 104.0,
+            distance_m: 2000.0,
+            duration_sec: 720,
+            prefer_stadium: true,
+            prefer_roads: false,
+            seed: 42,
+            ..Default::default()
+        };
+        let points = local_preview_track(&p, START, 1).unwrap();
+        let timed: Vec<_> = points.iter().map(|q| (q.lat, q.lon, q.time_ms)).collect();
+        let sim = track::simulate(
+            &timed,
+            &track::SimParams {
+                total_distance_m: measured_length(&points).round(),
+                total_sec: p.duration_sec,
+                start_ms: START,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // 单独看第 4 至第 11 分钟，排除热身和最后冲刺对极差的影响。
+        let cruise: Vec<_> = points
+            .iter()
+            .skip(1)
+            .zip(&sim.speeds)
+            .filter(|(q, _)| (240_000..=660_000).contains(&(q.time_ms - START)))
+            .map(|(_, &speed)| speed)
+            .collect();
+        let mut anchor = cruise[0];
+        let mut increasing = true;
+        let mut swings = 0;
+        for speed in cruise {
+            if increasing {
+                anchor = anchor.min(speed);
+            } else {
+                anchor = anchor.max(speed);
+            }
+            if (speed - anchor).abs() > 0.08 {
+                swings += 1;
+                increasing = !increasing;
+                anchor = speed;
+            }
+        }
+        assert!(swings >= 4, "巡航段应有两次明显的提速和放缓");
+        assert!(sim.actual_length_m >= p.distance_m);
+    }
+
+    #[test]
     fn fixed_path_keeps_endpoints_and_rejects_an_unreachable_goal() {
         let start = (30.5, 104.0);
         let end = (30.520_02, 104.0);
@@ -261,6 +347,11 @@ mod tests {
         let last = track.last().unwrap();
         assert!(track::distance((first.lat, first.lon), start) < 1e-6);
         assert!(track::distance((last.lat, last.lon), end) < 1e-6);
+        assert!(track.iter().all(|q| (q.lon - start.1).abs() < 1e-10));
+        p.seed = 99;
+        let repeated = local_preview_track(&p, START, 1).unwrap();
+        let xy = |q: &TrackPoint| (q.lat, q.lon);
+        assert!(track.iter().map(xy).eq(repeated.iter().map(xy)));
         p.distance_m = 2500.0;
         let err = local_preview_track(&p, START, 1).unwrap_err();
         assert!(err.to_string().contains("请延长路线"));

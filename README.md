@@ -1,4 +1,4 @@
-# 逐风 Windlane 1.0.5
+# 逐风 Windlane 1.0.6
 
 逐风是一款第三方路线工具，可查看跑步记录、在地图上选取历史路段并预览路线。电脑端使用独立窗口，无需手动启动服务或打开浏览器。
 
@@ -15,10 +15,10 @@
 
 | 设备 | 下载文件 | 打开方式 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | `windlane-v1.0.5-windows-x86_64.exe` | 双击 EXE 打开逐风 |
-| Ubuntu 24.04 / Debian 12 及以上，amd64 | `windlane_1.0.5_amd64.deb` | 安装后在应用菜单点击「逐风 Windlane」 |
-| 其他兼容的 Linux x64 桌面 | `windlane-v1.0.5-linux-x86_64.tar.gz` | 解压后双击 `windlane`，或在解压目录运行 `./windlane` |
-| Android 8.0 及以上，ARM64 / x86_64 | `windlane-v1.0.5-android.apk` | 安装后点「逐风」，可独立运行 |
+| Windows 10 / 11 x64 | `windlane-v1.0.6-windows-x86_64.exe` | 双击 EXE 打开逐风 |
+| Ubuntu 24.04 / Debian 12 及以上，amd64 | `windlane_1.0.6_amd64.deb` | 安装后在应用菜单点击「逐风 Windlane」 |
+| 其他兼容的 Linux x64 桌面 | `windlane-v1.0.6-linux-x86_64.tar.gz` | 解压后双击 `windlane`，或在解压目录运行 `./windlane` |
+| Android 8.0 及以上，ARM64 / x86_64 | `windlane-v1.0.6-android.apk` | 安装后点「逐风」，可独立运行 |
 
 ## 安装与更新
 
@@ -26,10 +26,10 @@
 - **Ubuntu / Debian**　在下载目录执行下面的命令，系统会同时处理所需依赖。
 
 ```sh
-sudo apt install ./windlane_1.0.5_amd64.deb
+sudo apt install ./windlane_1.0.6_amd64.deb
 ```
 
-已装好依赖的电脑也可以运行 `sudo dpkg -i ./windlane_1.0.5_amd64.deb`。如果依赖不全，请再运行上面的 apt 命令。系统显示的版本前缀 `1:` 用于保证旧版可以直接升级。
+已装好依赖的电脑也可以运行 `sudo dpkg -i ./windlane_1.0.6_amd64.deb`。如果依赖不全，请再运行上面的 apt 命令。系统显示的版本前缀 `1:` 用于保证旧版可以直接升级。
 
 - **其他 Linux**　需要 glibc 2.35 及以上、GTK 3、WebKitGTK 4.1（2.38 及以上）、Ayatana AppIndicator 和系统 CA 证书。若解压后无法双击运行，请在该目录执行 `chmod +x windlane`。
 - **Android**　下载 APK 后安装。已安装旧版的设备可以直接更新，无需先卸载。旧设备请更新并启用系统 WebView。
@@ -64,7 +64,11 @@ sudo apt install ./windlane_1.0.5_amd64.deb
 
 预览按最终坐标核对里程，同时检查地图折线和按整米提交的里程。自动规划和绕圈路线不足时会在预览前调整规划，实际里程可能略高于目标。直接使用手绘或历史选段时保留原线，长度不足会提示延长路线。未达标的预览无法提交。
 
-「生成轨迹」保留原来的地图路线规划，使用仓库内的 [run-metrics](modules/run-metrics/src/generation.rs) 生成沿路线取点的速度，再根据最终坐标和时间计算分段步态。生成器按时长加权平滑两次，窗口为 30 秒。暂停段保持零位移、零步数，暂停前后分开计算。
+自动规划和操场绕圈会在中段交替提速和放缓。中段不足两分钟时不额外安排变速。自动路线的采样点还会有不超过 0.8 米的横向偏移，起终点和已固定的打卡点保持不动。直接复用手绘或历史选段时不叠加这两种变化。
+
+「生成轨迹」使用仓库内的 [run-metrics](modules/run-metrics/src/generation.rs) 安排采样间距。变速路线在规划阶段采用 12 秒平滑窗口。最终步态根据实际坐标和时间计算，统一使用 30 秒窗口按时长加权平滑两次。暂停段保持零位移、零步数，暂停前后分开计算。
+
+客户端提交前不再按当日累计里程拦截。每日有效里程仍由平台计算，超出部分可能不计入成绩。旧配置中的 `run.ignore_daily_limit` 会自动忽略。
 
 - **本次模拟**　运动分段的步频为 84～180 步/分，步长为 65～180 厘米/步，三项约束同时成立时速度为 0.91～4.0 米/秒。范围取自本次运动分段，不需要历史记录。
 - **目标步数**　手填步数会按运动时长换算为步频偏好，留空时默认使用示例中的 156 步/分。显式配置了 `cad_intercept` 或 `cad_slope` 时，留空的步频偏好按配置计算。模拟步数受步长和步频限制，可能与目标不同。

@@ -13,8 +13,8 @@ pub(crate) struct PlanForm {
     /// 体重（kg）；缺省或越界按 `DEFAULT_WEIGHT_KG`。
     #[serde(deserialize_with = "super::opt_f64")]
     pub(crate) weight: Option<f64>,
-    /// 目标距离（公里），默认 2.0。
-    #[serde(deserialize_with = "super::opt_f64")]
+    /// 目标距离（公里），接受数值和表单字符串，默认 2.0。
+    #[serde(deserialize_with = "distance_field")]
     pub(crate) distance: Option<f64>,
     /// 目标时长（分钟），默认 12.0。
     #[serde(deserialize_with = "super::opt_f64")]
@@ -162,6 +162,18 @@ impl PlanForm {
     pub(crate) fn expect_uid(&self) -> Option<&str> {
         self.expect_uid.as_deref().filter(|v| !v.is_empty())
     }
+}
+
+/// 表单直接传入的 "3.5" 也表示 3.5 公里，避免较长路线误用 2 公里的默认值。
+/// 单次和批量规划继续各自校验距离范围。
+fn distance_field<'de, D>(d: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        v => v.as_f64(),
+    })
 }
 
 /// `customPath` 的宽松解析：非数组当没填；数组里每项必须是 `[lat, lng]`，

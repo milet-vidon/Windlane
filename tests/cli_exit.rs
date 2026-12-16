@@ -33,6 +33,29 @@ fn run(args: &[&str], data_dir: &std::path::Path) -> (i32, String) {
     )
 }
 
+#[test]
+fn offline_check_meets_the_requested_distance_after_sampling() {
+    let home = empty_data_dir("check");
+    for (km, minutes, target) in [("2", "12", 2000.0), ("3.5", "21", 3500.0)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_windlane"))
+            .args(["check", km, minutes])
+            .env("PACE_FORGE_DATA_DIR", &home)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let measured: f64 = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("实际里程"))
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(measured >= target, "{text}");
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
 /// Missing login is the `auth` category (4), not the catch-all 1, so scripts know to re-login.
 #[test]
 fn not_logged_in_exits_with_the_auth_code() {

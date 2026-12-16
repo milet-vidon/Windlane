@@ -76,8 +76,9 @@
 //! 驳回会记错误次数，异常多了触发风控。
 
 mod preview;
+pub use preview::local_preview_track;
+pub(crate) use preview::submit_preview;
 use preview::{PlanningMaps, PlanningMode};
-pub(crate) use preview::{local_preview_track, submit_preview};
 
 use serde_json::{Value, json};
 
@@ -1816,6 +1817,7 @@ fn plan_stage(
     Ok(TrackStage {
         cps,
         blockers_used,
+        fence_ring,
         track,
         track_mode,
         stadium_fallback,
@@ -1828,6 +1830,8 @@ struct TrackStage {
     cps: Vec<Checkpoint>,
     /// 本次避让用的障碍轮廓；只有围栏支路会填。
     blockers_used: Vec<Vec<(f64, f64)>>,
+    /// 采样后的位置扰动仍须遵守规划时选用的围栏。
+    fence_ring: Vec<(f64, f64)>,
     /// 规划出来的几何。
     track: crate::track::PlanResult,
     /// `"draw"` / `"stadium"` / `"route"`。
@@ -1843,12 +1847,16 @@ struct TrackStage {
 fn sample_stage(
     p: &RunParams,
     pol: &PolicyInfo,
-    track: &crate::track::PlanResult,
-    cps: &[Checkpoint],
-    blockers_used: &[Vec<(f64, f64)>],
+    stage: &TrackStage,
     start_ms: i64,
     log: &mut Log,
 ) -> Result<SampleStage, Error> {
+    let TrackStage {
+        track,
+        cps,
+        blockers_used,
+        ..
+    } = stage;
     // ⑤ 上报采样：**等时间** 5 秒（真机节奏），几何仍走密采样。
     //
     // 这一步换掉的是「按距离采样 + 由几何反推时间」的老做法。
@@ -1888,10 +1896,11 @@ fn sample_stage(
     // 5 秒网格的相邻点可以差 20m 以上，事后再靠吸附瞬移会扯出大间隔。
     let cp_pairs: Vec<(f64, f64)> = cps.iter().map(|c| (c.lat, c.lng)).collect();
     let times = crate::track::sample_times(p.duration_sec, start_ms, p.sample_interval_sec);
+    let seed = if p.seed != 0 { p.seed } else { start_ms as u64 };
     let mut track_points = crate::track::sample_by_time(
         &xy,
         &times,
-        start_ms as u64,
+        if stage.track_mode == "draw" { 0 } else { seed },
         &KinParams::default(),
         v_floor,
         v_ceil,
@@ -1944,7 +1953,7 @@ fn sample_stage(
     let pinned: Vec<usize> = snap
         .items
         .iter()
-        .filter(|s| s.shifted)
+        .filter(|s| s.before_m <= crate::track::CHECKPOINT_SNAP_MAX_M)
         .map(|s| s.index)
         .collect();
     let max_gap = crate::api::submit::MAX_POINT_SPEED_MPS * crate::track::SAMPLE_INTERVAL_SEC;
@@ -2040,6 +2049,19 @@ fn sample_stage(
                 "√ [block] {moved} 个上报点擦到禁区边界，已推出 2m"
             ));
         }
+    }
+
+    // 手绘和直接复用的历史路线保留原形。自动路线的扰动在核算里程和步态前完成，
+    // 这样预览和提交共用同一批采样点，补足里程时也沿用相同的种子。
+    if stage.track_mode != "draw" {
+        crate::track::add_lateral_noise(
+            &mut track_points,
+            seed,
+            &pinned,
+            &stage.fence_ring,
+            blockers_used,
+            crate::api::submit::MAX_POINT_SPEED_MPS,
+        );
     }
 
     // 用最终坐标核算里程。起步段也在运动，主体配速只统计起步之后的轨迹。
@@ -2387,7 +2409,7 @@ fn warn_point_order(order_seen: &[(usize, i64, String)], log: &mut Log) {
 /// 失败时返回 [`Error`]：`ErrorKind` 区分登录态、限频、网络、厂商拒绝、围栏几何
 /// 与本机 IO，调用方按类别决定提示与是否重试。
 pub fn dry_run(client: &Client, p: &RunParams, log: &mut Log) -> Result<RunOutcome, Error> {
-    prepare_run(client, p, log, PlanningMode::SinglePass, |_, _| {})
+    prepare_run(client, p, log, |_, _| {})
 }
 
 /// 选区冲突时把原始分配交给预览页说明原因，不需要再向平台请求一次。
@@ -2397,7 +2419,7 @@ pub(crate) fn preview_with_area_report(
     log: &mut Log,
     on_conflict: impl FnOnce(&FencePick, &PointsContext),
 ) -> Result<RunOutcome, Error> {
-    let out = prepare_run(client, p, log, PlanningMode::Preview, on_conflict)?;
+    let out = prepare_run(client, p, log, on_conflict)?;
     preview::validate(p, &out)?;
     Ok(out)
 }
@@ -2406,7 +2428,6 @@ fn prepare_run(
     client: &Client,
     p: &RunParams,
     log: &mut Log,
-    mode: PlanningMode,
     on_conflict: impl FnOnce(&FencePick, &PointsContext),
 ) -> Result<RunOutcome, Error> {
     p.validate()?;
@@ -2518,7 +2539,7 @@ fn prepare_run(
         start_ms,
         server_now,
     };
-    let out = generate_run(p, context, mode, log)?;
+    let out = generate_run(p, context, log)?;
     log(&format!(
         "[耗时] 全程 {:.1}s",
         dry_t0.elapsed().as_secs_f64()
@@ -2535,12 +2556,7 @@ struct RunContext {
     server_now: i64,
 }
 
-fn generate_run(
-    p: &RunParams,
-    context: RunContext,
-    mode: PlanningMode,
-    log: &mut Log,
-) -> Result<RunOutcome, Error> {
+fn generate_run(p: &RunParams, context: RunContext, log: &mut Log) -> Result<RunOutcome, Error> {
     let RunContext {
         pol,
         pick,
@@ -2550,8 +2566,16 @@ fn generate_run(
     } = context;
     let mut stage_t = std::time::Instant::now();
 
-    // 保持同一组规则、点位和时间，仅预览阶段允许按采样后的实测距离调整规划。
-    let (stage, sampled) = preview::plan_sampled(p, &pol, &pt, pick.as_ref(), start_ms, mode, log)?;
+    // 单次预览、命令行和批量规划都按最终采样距离校正，沿用同一组规则、点位和时间。
+    let (stage, sampled) = preview::plan_sampled(
+        p,
+        &pol,
+        &pt,
+        pick.as_ref(),
+        start_ms,
+        PlanningMode::Preview,
+        log,
+    )?;
     let TrackStage {
         cps,
         track_mode,
@@ -2796,15 +2820,6 @@ pub fn body_pace_note(
     ))
 }
 
-/// 本机今天的日期键 `YYYY-MM-DD`（东八区）。
-fn local_day_key() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    day_key_of(secs * 1000)
-}
-
 /// 毫秒戳 → 东八区日期键 `YYYY-MM-DD`。
 pub(crate) fn day_key_of(ms: i64) -> String {
     let days = (ms / 1000 + 8 * 3600) / 86400;
@@ -2965,83 +2980,7 @@ fn submit_prepared(
     log: &mut Log,
     confirm: &mut dyn FnMut(&RunOutcome) -> bool,
 ) -> Result<RunOutcome, Error> {
-    // ❼.4 提交前两道闸门：被标记、被冻结，都不该继续。
-    //
-    // 这两件事一旦发生，继续提交只会往名单里再加一条：
-    // - cheatlist 的 `self` 非 null = 已被标记（很多判定是事后跑批做的，
-    //   「提交成功」不代表干净）
-    // - `freezeRunTime` 晚于现在 = 跑步冻结期，App 里连开始按钮都是倒计时的
-    //   （字段没下发只是「未知」，不构成拦截理由，见 policy::PolicyInfo）
-    //
-    // 都只做「明确异常才拦」：查询失败按未知放行并打日志，不能因为一个
-    // 只读接口挂了就让人跑不了步。
-    // 日上限现在从服务端 policy 的 `runRuleModel.dayGoal` 读（实测某校 3000m），
-    // 老代码写死 5000 导致 5000 以内的超量提交照样放行——超出的那部分服务端
-    // 直接不计有效里程，等于白跑。读不到才退回 DEFAULT_DAILY_CAP_M。
-    // 「今天已经跑过多少」仍以服务端记录列表为准，查不到就只打日志不判断。
-    match super::records::list_records(client, 1, 30, 1) {
-        Ok(v) => {
-            let today = local_day_key();
-            let mut done = 0.0f64;
-            // `list_records` 回的是**对象** `{"records": [...]}`（见
-            // `api::records::list_records`——它走 `normalize_list`，返回对象），
-            // 原来这里只判 `v.as_array()` ⇒ 分支永远不进 ⇒ 「今日已跑」恒为 0
-            // ⇒ 日上限**从来没有真正拦过任何一次提交**（实测当天已跑 2262m，
-            // 日志仍报「今日已跑 0m」）。`semester::derived_count` 里已经是
-            // 「数组或 `records` 字段」两解，这里统一走 `records::records_of`。
-            for r in super::records::records_of(&v) {
-                let st = r
-                    .get("startTime")
-                    .and_then(serde_json::Value::as_i64)
-                    .or_else(|| {
-                        r.get("startTime")
-                            .and_then(|x| x.as_str())
-                            .and_then(|s| s.parse::<i64>().ok())
-                    })
-                    .unwrap_or(0);
-                // startTime 可能是秒也可能是毫秒（服务端两种都见过）。
-                // 按数量级判断：小于 1e11 当秒处理，乘 1000——之前直接按
-                // 毫秒算，结果全落到 1970 年，日上限永远显示 0m。
-                let st_ms = if st > 0 && st < 100_000_000_000 {
-                    st * 1000
-                } else {
-                    st
-                };
-                if day_key_of(st_ms) == today {
-                    done += r
-                        .get("totalDis")
-                        .and_then(serde_json::Value::as_f64)
-                        .unwrap_or(0.0);
-                }
-            }
-            let after = done + out.real_length_m as f64;
-            let (cap, cap_src) = crate::api::policy::daily_cap_m(client, p.run_mode);
-            log(&format!(
-                "[quota] 今日已跑 {done:.0}m，本次 {:.0}m，合计 {after:.0}m（日上限 {cap}m，来自 {cap_src}）",
-                out.real_length_m as f64
-            ));
-            if after > cap as f64 {
-                // 超日上限直接拦：超出部分不计入有效里程，等于白跑，而且
-                // 一条明显超量的记录更容易被风控盯上。要硬跑就显式开开关。
-                if crate::config::global().run.ignore_daily_limit {
-                    log(&format!(
-                        "! [quota] 超日上限 {}m，但已设 run.ignore_daily_limit，继续提交",
-                        (after - cap as f64).round()
-                    ));
-                } else {
-                    return Err(ErrorKind::client(format!(
-                        "今日已跑 {done:.0}m，再加 {:.0}m 合计 {after:.0}m，超过日上限 {cap}m。\n    \
-                         超出部分不计入有效里程。把距离降到 {:.0}m 以内，\n    \
-                         或者设 PACE_IGNORE_DAILY_LIMIT=1 硬跑。",
-                        out.real_length_m as f64,
-                        (cap as f64 - done).max(0.0)
-                    )));
-                }
-            }
-        }
-        Err(e) => log(&format!("[quota] 今日记录查询失败（不判断日上限）: {e}")),
-    }
-
+    // ❼.4 提交前核对时段和账号状态。每日有效里程由服务端结算。
     // 有效时段：服务端窗口外直接回 11016，本地先看一眼能省一次白跑。
     // 时段按学校下发（randomValidTimes），拿不到就不判断。
     match crate::api::policy::valid_time_window(client) {
@@ -4987,6 +4926,63 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::result_large_err,
+        reason = "ureq 的模拟中间件必须返回原生 ureq::Error"
+    )]
+    fn submission_reaches_confirmation_without_checking_daily_mileage() {
+        let dir = crate::test_support::TestDir::new("daily-mileage");
+        let mut client = Client::new(crate::api::DeviceProfile::default_in(dir.home()));
+        // 在内存中回复所有请求，记录确认前的查询，绝不访问网络。
+        let (tx, rx) = std::sync::mpsc::channel();
+        client.agent = ureq::builder()
+            .middleware(move |req: ureq::Request, _: ureq::MiddlewareNext<'_>| {
+                tx.send(req.request_url()?.path().to_owned()).unwrap();
+                ureq::Response::new(200, "OK", r#"{"error":10000,"data":{"self":null}}"#)
+            })
+            .build();
+        let p = RunParams {
+            distance_m: 3500.0,
+            duration_sec: 1260,
+            prefer_roads: false,
+            ..Default::default()
+        };
+        let context = RunContext {
+            pol: PolicyInfo {
+                daily_cap_m: 2000,
+                freeze_run_time: Some(0),
+                ..Default::default()
+            },
+            pt: PointsContext::default(),
+            pick: None,
+            start_ms: START_MS,
+            server_now: START_MS + p.duration_sec * 1000 + 6000,
+        };
+        let out = generate_run(&p, context, &mut |_| {}).unwrap();
+        let mut reached = false;
+        let mut out = submit_prepared(&client, &p, out, &mut |_| {}, &mut |run| {
+            reached = true;
+            assert!(run.real_length_m >= 3500);
+            false
+        })
+        .unwrap();
+        assert!(reached && !out.submitted);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                "/api/v70100/run/getHistoryConfig",
+                "/api/creditscore/v70390/popup",
+                crate::api::cheat::CHEATLIST_PATH,
+            ]
+        );
+
+        // 其他提交前检查仍正常工作。
+        out.policy.freeze_run_time = Some(crate::crypto::envelope::now_ms() + 60_000);
+        let err = submit_prepared(&client, &p, out, &mut |_| {}, &mut |_| false).unwrap_err();
+        assert!(err.to_string().contains("冻结期"));
+    }
+
+    #[test]
     fn prepared_submission_reuses_every_preview_point_and_motion_bucket() {
         let p = RunParams {
             sport_type: 4,
@@ -5005,7 +5001,7 @@ mod tests {
             start_ms: START_MS,
             server_now: START_MS + p.duration_sec * 1000 + 6000,
         };
-        let mut out = generate_run(&p, context, PlanningMode::Preview, &mut |_| {}).unwrap();
+        let mut out = generate_run(&p, context, &mut |_| {}).unwrap();
         preview::validate(&p, &out).unwrap();
         let frozen = out.submission_points.clone();
         let upload =

@@ -52,7 +52,7 @@ python3 -B tools/check_release_privacy.py
 
 ### 发布版本与许可
 
-对外版本、Cargo 和前端包版本均为 `1.0.5`。发布前运行 `python3 tools/package_release.py version --tag v1.0.5`，核对标签与应用显示一致。Debian 版本保留 epoch `1:`，以便覆盖升级此前发布的包。
+对外版本、Cargo 和前端包版本均为 `1.0.6`。发布前运行 `python3 tools/package_release.py version --tag v1.0.6`，核对标签与应用显示一致。Debian 版本保留 epoch `1:`，以便覆盖升级此前发布的包。
 
 依赖变更后在已下载各目标依赖的环境中运行 `python3 tools/bundled_licenses.py`，再执行 `node console/build.mjs` 生成应用内声明。发布前用 `python3 tools/bundled_licenses.py --check` 校验，并人工复核没有独立许可文件的条目。
 

@@ -116,8 +116,6 @@ pub struct Run {
     /// 种子凑巧才同序（凑巧时能过，凑不巧就判「按顺序通过所有点位」失败）。
     /// 操场模式失败时本来就会自动退回路线规划，所以这里默认开是安全的。
     pub prefer_stadium: bool,
-    /// 超日上限也继续提交。
-    pub ignore_daily_limit: bool,
     /// 起步里程目标占比（默认 0.011）。在速度平滑前设置，
     /// 最终分布由分段时长、速度范围与平滑窗口共同决定。
     pub startup_dist_ratio: f64,
@@ -159,7 +157,6 @@ impl Default for Run {
             cad_slope: None,
             center_lng: None,
             prefer_stadium: true,
-            ignore_daily_limit: false,
             startup_dist_ratio: 0.011,
             ignore_cheat_flag: false,
             debug_order: false,
@@ -309,10 +306,6 @@ impl Config {
             ("run.cad_slope", opt(self.run.cad_slope)),
             ("run.center_lng", opt(self.run.center_lng)),
             ("run.prefer_stadium", b(self.run.prefer_stadium).into()),
-            (
-                "run.ignore_daily_limit",
-                b(self.run.ignore_daily_limit).into(),
-            ),
             (
                 "run.ignore_cheat_flag",
                 b(self.run.ignore_cheat_flag).into(),

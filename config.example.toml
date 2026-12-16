@@ -111,10 +111,6 @@
 # env: PACE_IGNORE_CHEAT_FLAG
 #ignore_cheat_flag = false
 
-# 超日上限也继续提交。注意：旧版「设了就算（连 =0 都生效）」已改为标准布尔，0 就是关。
-# env: PACE_IGNORE_DAILY_LIMIT
-#ignore_daily_limit = false
-
 # 调试：路线规划时把必经点的首次经过次序打到日志（默认关，正常不用开）。
 # env: PACE_DEBUG_ORDER
 #debug_order = false

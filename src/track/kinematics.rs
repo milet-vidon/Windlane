@@ -168,6 +168,48 @@ pub fn pace_profile(
     route_speeds(points, v0, dts, dist_goal, p, (floor, ceil), None)
 }
 
+pub(super) struct PacePlan {
+    pub startup_steps: usize,
+    pub startup_ratio: f64,
+    pub seed: u64,
+}
+
+/// 为巡航段安排交替的快慢目标。按实际秒数划段，两轮几何采样沿用同一组目标。
+/// 目标先受弯道和速度上下界约束，随后由 run-metrics 平滑并同步计算步态。
+fn cruise_factors(dts: &[f64], from_s: f64, to_s: f64, seed: u64) -> Option<Vec<f64>> {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    let span = to_s - from_s;
+    if seed == 0 || span < 4.0 * super::GAIT_WINDOW_S {
+        return None;
+    }
+    let mut factors = vec![1.0; dts.len()];
+    // 每一对快慢段共享一个里程预算，避免只剩一段长加速或压低收尾速度。
+    let count = (span / 185.0).round().max(1.0);
+    let pair_s = span / count;
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut elapsed = 0.0;
+    let mut end = from_s;
+    let (mut split, mut fast, mut slow) = (0.0, 1.0, 1.0);
+    for (factor, &dt) in factors.iter_mut().zip(dts) {
+        let t = elapsed + dt * 0.5;
+        elapsed += dt;
+        if t < from_s || t >= to_s {
+            continue;
+        }
+        if t >= end {
+            let share = rng.random_range(0.43..0.57);
+            let gain = rng.random_range(0.19..0.25);
+            split = end + pair_s * share;
+            end += pair_s;
+            fast = 1.0 + gain * (1.0 - share);
+            slow = 1.0 - gain * share;
+        }
+        *factor = if t < split { fast } else { slow };
+    }
+    Some(factors)
+}
+
 /// 将热身、弯道和冲刺换算为本次目标。起步里程比例只在生成前使用，
 /// 平滑后不再压缩起步段或插入停顿，否则会覆盖生成器的速度限制。
 pub(super) fn route_speeds(
@@ -177,7 +219,7 @@ pub(super) fn route_speeds(
     dist_goal: f64,
     p: &KinParams,
     (floor, ceil): (f64, f64),
-    startup: Option<(usize, f64)>,
+    plan: Option<PacePlan>,
 ) -> Vec<f64> {
     let duration_s: f64 = dts.iter().sum();
     if dts.is_empty()
@@ -194,7 +236,8 @@ pub(super) fn route_speeds(
     let (lo, hi) = (feasible_speed(floor), feasible_speed(ceil));
     let mean = (dist_goal / duration_s).clamp(lo, hi);
     let cadence_spm = super::biomech::preferred_cadence(mean);
-    let (head, ratio) = startup.unwrap_or_default();
+    let (head, ratio, cruise_seed) =
+        plan.map_or((0, 0.0, 0), |p| (p.startup_steps, p.startup_ratio, p.seed));
     let head_s = dts.iter().take(head).sum::<f64>();
     let (start_speed, cruise) = if head_s > 0.0 && head_s < duration_s && ratio > 0.0 && ratio < 1.0
     {
@@ -207,15 +250,30 @@ pub(super) fn route_speeds(
         (v0, v0)
     };
     let (arc, curvature) = arc_and_curvature(points);
+    let kick_s = if p.kick_m > 0.0 && dist_goal > 2.0 * p.kick_m {
+        p.kick_m / mean
+    } else {
+        0.0
+    };
+    let factors = cruise_factors(
+        dts,
+        head_s.max(p.warmup_s),
+        duration_s - kick_s,
+        cruise_seed,
+    );
     let mut elapsed = 0.0;
     let mut targets = Vec::with_capacity(dts.len());
     for (i, &dt) in dts.iter().enumerate() {
-        let mut speed = if i < head { start_speed } else { cruise };
+        let mut speed = if i < head {
+            start_speed
+        } else {
+            cruise * factors.as_ref().map_or(1.0, |f| f[i])
+        };
         let midpoint = elapsed + dt * 0.5;
         if midpoint < p.warmup_s {
             speed *= 0.85 + 0.15 * midpoint / p.warmup_s;
         }
-        if p.kick_m > 0.0 && dist_goal > 2.0 * p.kick_m {
+        if kick_s > 0.0 {
             let remaining = (duration_s - midpoint) * mean;
             speed *= 1.0 + p.kick_gain * (1.0 - remaining / p.kick_m).max(0.0);
         }
@@ -242,7 +300,14 @@ pub(super) fn route_speeds(
             r.speed_mps += fraction * (bound - r.speed_mps);
         }
     }
-    generate(&targets, super::GAIT_WINDOW_S)
+    // 变速时先用较短的窗口安排采样间距。最终步态仍按 30 秒平滑两遍，
+    // 两处都用长窗口会把中段的提速和放缓几乎全部抹平。
+    let window_s = if factors.is_some() {
+        12.0
+    } else {
+        super::GAIT_WINDOW_S
+    };
+    generate(&targets, window_s)
         .unwrap_or_default()
         .into_iter()
         .map(|s| s.speed_mps)
@@ -428,7 +493,19 @@ mod tests {
             ..Default::default()
         };
         // 起步 5 秒走 5 米，其余 35 秒走 95 米。平滑后保留 100 米。
-        let speeds = route_speeds(&[], 2.5, &dts, 100.0, &kin, (0.8, 6.0), Some((1, 0.05)));
+        let speeds = route_speeds(
+            &[],
+            2.5,
+            &dts,
+            100.0,
+            &kin,
+            (0.8, 6.0),
+            Some(PacePlan {
+                startup_steps: 1,
+                startup_ratio: 0.05,
+                seed: 42,
+            }),
+        );
         let targets: Vec<_> = dts
             .iter()
             .enumerate()

@@ -49,7 +49,7 @@ fn dispatch(command: Command<'_>) -> Result<(), String> {
         Command::Crosscheck(path) => reports::crosscheck(path),
         Command::Audit { path, suggest } => reports::audit(suggest, path),
         Command::Tracks { path, top } => reports::tracks(path.as_deref(), top),
-        Command::Check(values) => offline::check(values.km, values.minutes),
+        Command::Check(values) => offline::check(values.km, values.minutes)?,
         Command::Stadium { laps, lane } => offline::stadium(laps, lane),
         Command::Preview(values) => workout::preview(values.km, values.minutes),
         Command::Run {

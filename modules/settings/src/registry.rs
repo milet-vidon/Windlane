@@ -86,11 +86,6 @@ pub(crate) const TABLE: &[EntryDef] = &[
     entry!("run.center_lng", "PACE_CENTER_LNG", parse_center_lng),
     entry!("run.prefer_stadium", "PACE_PREFER_STADIUM", parse_bool),
     entry!(
-        "run.ignore_daily_limit",
-        "PACE_IGNORE_DAILY_LIMIT",
-        parse_bool
-    ),
-    entry!(
         "run.ignore_cheat_flag",
         "PACE_IGNORE_CHEAT_FLAG",
         parse_bool
